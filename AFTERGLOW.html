@@ -297,10 +297,10 @@
     let d = initial, profile = makeProfile(d), uid=0, t=0;
     let profileKey='', quality='balanced', pendingSplit=0, stroke=null;
     let warmth, viscosity, motion, bodySize, quantity, targetCount, coreUnit;
-    let pool, blobs=[], bonds=[], oilField=null, oilTime=0, oilActive=false, absorbed=0;
+    let pool, blobs=[], bonds=[], oilField=null, oilTime=0, oilActive=false, absorbed=0, oilEnergy=0;
     const impulses=[];
     const oil = {x:0,y:0,z:0};
-    const surface = {x:0,z:0,vx:0,vz:0};
+    const surface = {x:0,z:0,vx:0,vz:0,ripple:0};
     const flowPlus={x:0,y:0,z:0}, flowMinus={x:0,y:0,z:0}, thermalFlow={x:0,y:0,z:0};
     const gradient=new Float64Array(9);
     // A slow closed roll carries suspended bubbles and the surrounding wax.
@@ -316,8 +316,8 @@
       return out;
     }
     function clearOil() {
-      oilField=null;oilTime=0;oilActive=false;impulses.length=0;stroke=null;
-      surface.x=surface.z=surface.vx=surface.vz=0;
+      oilField=null;oilTime=0;oilActive=false;oilEnergy=0;impulses.length=0;stroke=null;
+      surface.x=surface.z=surface.vx=surface.vz=surface.ripple=0;
     }
 
     function sampleOil(x,y,z,out) {
@@ -336,10 +336,13 @@
           oilTime-=interval;
           const peak=oilField.advance(interval,viscosity,impulses);
           impulses.length=0;
+          // A smoothed 0-1 measure of how stirred the oil is. It drives the
+          // oil's current shimmer and the micro-beads' glow in the shader.
+          oilEnergy+=(clamp(peak/(profile.height*.42),0,1)-oilEnergy)*(1-Math.exp(-interval*6.5));
           oilActive=peak>.009;
           if(!oilActive) {oilField.clear();oilTime=0;break;}
         }
-      }
+      }else oilEnergy*=Math.exp(-dt*2.4);
       const height=profile.height*.965, radius=profile.radiusAt(height);
       sampleOil(0,height-Math.min(.19,radius*.65),0,oil);
       const settle=7.5+viscosity*3, stiffness=17;
@@ -347,6 +350,9 @@
       surface.vz+=(clamp(oil.z*.94,-.8,.8)-stiffness*surface.z-settle*surface.vz)*dt;
       surface.x+=surface.vx*dt;
       surface.z+=surface.vz*dt;
+      // Fine rings on the meniscus while the surface is disturbed.
+      const slosh=clamp(Math.hypot(surface.x,surface.z)*3.2+Math.hypot(oil.x,oil.z)*.55,0,1);
+      surface.ripple+=(slosh-surface.ripple)*(1-Math.exp(-dt*5.5));
     }
     const seeds = [
       [.145,-.18,.12,1.24,.85,+1], [.224,-.15,.07,.78,.64,+1],
@@ -379,7 +385,8 @@
         vx:.014*Math.sin(id*.7),vy:seed[5]*(.052+.036*seed[3]),vz:.008*Math.cos(id*.7),
         r:coreUnit*seed[3], size:seed[3], rx:coreUnit,ry:coreUnit,rz:coreUnit,
         strainX:0,strainY:0,strainZ:0,heat:seed[4], tiltX:0,tiltZ:0, stretch:0, phase:(id*.61803398875%1)*TAU,
-        direction:seed[5], isPool:false,bud:false, taper:0, extension:1, age:0, cooldown:0
+        direction:seed[5], isPool:false,bud:false, taper:0, extension:1, age:0, cooldown:0,
+        wobble:0, wobbleV:0, handed:id%2?1:-1
       },override);
       blobs.push(b); return b;
     }
@@ -434,20 +441,36 @@
       // Deformation lags buoyancy. The leading end fills out while the trailing
       // end drains back through the neck. Larger bodies relax more slowly.
       const relax=1-Math.exp(-dt/(.60+.95*viscosity+.38*b.size));
+      // A heavily damped surface-tension recoil. A snapped neck, a landing or
+      // a touch makes the drop settle with a soft, weighted give.
+      const omega=3.1-1.05*viscosity, damp=2.5+1.85*viscosity;
+      b.wobbleV+=(-omega*omega*b.wobble-damp*b.wobbleV)*dt;
+      b.wobble=clamp(b.wobble+b.wobbleV*dt,-.34,.34);
       const speed=b.vy/(H/3);
       // Translation through oil leaves a free drop almost round. A trailing
       // bridge carries tensile load until it pinches off at the reservoir.
       const tension=b.axialLoad||0;
-      const extension=1.0+Math.min(.19,speed*speed*4.2)+tension*.48+thinness*.66
-                      -.47*Math.max(nearbyTop,nearbyFloor);
+      // A free drop rising or sinking through oil flattens very slightly
+      // into a soft dome. A tethered or flung drop still draws out long.
+      const free=1-clamp(tension*2.2,0,1);
+      const oblate=-(.16*clamp(speed*4.2,0,1)+.08*clamp(-speed*4.2,0,1))*free;
+      const extension=1.0+oblate+Math.min(.19,speed*speed*4.2)+tension*.48+thinness*.66
+                      -.47*Math.max(nearbyTop,nearbyFloor)+b.wobble*.24;
       b.extension+=(clamp(extension,.57,2.55)-b.extension)*relax;
       const elongation=b.extension;
       const taper=Math.tanh(speed*9)*(.12+.34*tension+.14*b.stretch)*(1-.72*Math.max(nearbyTop,nearbyFloor));
       b.taper+=(taper-b.taper)*relax;
       b.ry=Math.min(b.r*elongation,H*.19);
       const low=.014*H+b.ry,high=surface-.009*H-b.ry;
-      if(b.y<low) { b.y=low; b.vy=Math.max(-.01,b.vy*.38); }
-      if(b.y>high) { b.y=high; b.vy=Math.min(.01,b.vy*.38); }
+      // Wax settles onto the floor or under the surface without a rebound.
+      if(b.y<low) {
+        if(b.vy<-.12)b.wobbleV-=clamp(-b.vy*.38,0,.42);
+        b.y=low; b.vy=Math.max(-.005,b.vy*.18);
+      }
+      if(b.y>high) {
+        if(b.vy>.12)b.wobbleV-=clamp(b.vy*.38,0,.42);
+        b.y=high; b.vy=Math.min(.005,b.vy*.18);
+      }
       const channel=channelLimit(b.y,b.ry), shear=Math.hypot(b.tiltX,b.tiltZ);
       const maxShear=channel*.18/Math.max(.009,b.ry);
       if(shear>maxShear) {b.tiltX*=maxShear/shear;b.tiltZ*=maxShear/shear;}
@@ -461,6 +484,7 @@
       if(radius>allowance && radius>1e-8) {
         const nx=b.x/radius,nz=b.z/radius;
         const outward=Math.max(0,b.vx*nx+b.vz*nz);
+        if(outward>.16)b.wobbleV+=clamp(outward*.32,0,.38);
         b.vx-=nx*outward*.91;b.vz-=nz*outward*.91;
         if(b.slip>.05&&outward>.02) {
           // A drop flung into the glass squashes against it and slides on
@@ -475,7 +499,7 @@
     }
     const sim = {
       get arcade(){return d.preset==='arcade';}, get profile(){return profile;}, get blobs(){return blobs;}, get time(){return t;},
-      get currents(){return oilActive || impulses.length>0;}, get surface(){return surface;}, get bonds(){return bonds;}, sampleOil, convection,
+      get currents(){return oilActive || impulses.length>0;}, get oilEnergy(){return oilEnergy;}, get surface(){return surface;}, get bonds(){return bonds;}, sampleOil, convection,
       setQuality(value){quality=value;},
       setDesign(next={}) {
         const nextKey=updateProfileKey(next), old=profile;
@@ -575,11 +599,12 @@
       release() { stroke=null; }
     };
     function split(parent,c) {
-      const total=parent.size**3,seed=total*.003,r=parent.r;
-      const fraction=.095, velocity=Math.min(.51,Math.max(.24,Math.hypot(oil.x,oil.y,oil.z)*.45));
+      // A torn-off lobe is a real piece of the drop (13% of it), not a speck.
+      const total=parent.size**3,seed=total*.008,r=parent.r;
+      const fraction=.13, velocity=Math.min(.58,Math.max(.26,Math.hypot(oil.x,oil.y,oil.z)*.52));
       const speed=velocity*profile.height/3;
-      const offset=.87*r;
-      parent.cooldown=5;
+      const offset=.74*r;
+      parent.cooldown=3.2;
       const bud=particle(parent.index,{
         size:Math.cbrt(seed),r:r*Math.cbrt(seed/total),bud:true,parent:parent.id,age:0,heat:parent.heat,
         direction:parent.direction,x:parent.x+c.dx*offset,y:parent.y+c.dy*offset,z:parent.z+c.dz*offset,
@@ -631,12 +656,37 @@
         if(!bond && gap<0) {
           bond={a,b,wet:0,age:0,pinch:0,retraction:0};
           bonds.push(bond);
+          if(!a.isPool)a.wobbleV+=.12;
+          b.wobbleV+=.12;
         }
         if(!bond)continue;
         // Pinched filaments retract into their own two drops. Reconnection
         // requires fresh contact, even if the drops pass each other again.
         const span=scale*(a.isPool?3.35:1.05)*(.84+.34*viscosity);
-        if(!bond.broken && gap>=span*.86)bond.broken=true;
+        if(!bond.broken && gap>=span*.86){
+          bond.broken=true;
+          // The snapped neck recoils into both drops.
+          const snap=(.44+.20*(1-viscosity))*clamp(bond.wet,.3,1);
+          if(!a.isPool)a.wobbleV-=snap;
+          b.wobbleV-=snap;
+          // A long column leaving the heater can strand a tiny glowing droplet
+          // where its neck thinned, as in the real lamp. Its volume comes out
+          // of the departing drop, so the total amount of wax is unchanged.
+          if(a.isPool && bond.wet>.52 && b.size>.65 && pendingSplit<=0 && !blobs.some(o=>o.bud)){
+            const mx=a.x+nx*(ra+gap*.46), my=a.y+ny*(ra+gap*.46), mz=a.z+nz*(ra+gap*.46);
+            const dropVol=Math.min(b.size**3*.042,.038);
+            if(dropVol>.008){
+              const bud=particle(b.index,{
+                size:Math.cbrt(dropVol),r:coreUnit*Math.cbrt(dropVol),bud:true,parent:b.id,age:0,
+                heat:clamp((b.heat+.95)*.5,0,1),direction:1,x:mx,y:my,z:mz,
+                vx:b.vx*.35,vy:Math.max(.03,b.vy*.45),vz:b.vz*.35,wobbleV:-.35
+              });
+              resize(b,b.size**3-dropVol);
+              shapeBlob(bud,.016);
+              pendingSplit=2.4;
+            }
+          }
+        }
         if(bond.broken){
           bond.retraction=Math.min(1,bond.retraction+dt/(a.isPool?.70:.43));
           if(bond.retraction>=1){if(gap<0){bond.broken=false;bond.retraction=0;bond.wet=0;}else continue;}
@@ -770,8 +820,11 @@
         if(b.heat>.62)b.direction=1;
         if(b.heat<.38)b.direction=-1;
         const rim=profile.radiusAt(b.y);
-        const angle=t*(.064+.016*Math.cos(b.phase))+b.phase;
-        const lane=Math.max(.015,rim-b.r)*(.58-.32*Math.tanh((b.heat-.5)*5));
+        // Each drop wanders its own slow, breathing path, some clockwise and
+        // some anticlockwise, so the lamp never settles into one carousel.
+        const angle=t*b.handed*(.026+.011*Math.cos(b.phase+t*.05))+b.phase+.28*Math.sin(t*.08+b.phase*1.7);
+        const breath=.52+.06*Math.sin(t*.10+b.phase*2.3)-.34*Math.tanh((b.heat-.5)*5);
+        const lane=Math.max(.015,rim-b.r)*breath;
         const targetX=Math.cos(angle)*lane, targetZ=Math.sin(angle)*lane;
         convection(b.x,b.y,b.z,thermalFlow);
         const excess=b.heat-.5;
@@ -786,12 +839,17 @@
         // A flung drop has momentum of its own. It coasts through the oil,
         // slowing over a second or so, before drag and buoyancy take over.
         const slip=b.slip||0, coast=drag*(1-.8*slip);
-        const lanePull=.47/(1+6*flowSpeed/unit)*(1-slip);
+        const lanePull=.24/(1+6*flowSpeed/unit)*(1-slip);
         let ax=(targetX-b.x)*lanePull+coast*(thermalFlow.x+oil.x*follow-b.vx);
         let az=(targetZ-b.z)*lanePull+coast*(thermalFlow.z+oil.z*follow-b.vz);
         let ay=buoyancy*(1-.5*slip)+coast*(thermalFlow.y*.28+.84*(oil.y*follow-b.vy));
+        let shearTiltX=0,shearTiltZ=0;
         if(oilActive) {
+          // A current sliding past a drop leans it over like a soft flame.
+          shearTiltX=clamp((oil.x-b.vx)*.88,-.46,.46);
+          shearTiltZ=clamp((oil.z-b.vz)*.88,-.46,.46);
           const stretch=followStrain(b,dt);
+          if(flowSpeed>unit*.45)b.wobbleV+=clamp((stretch-.9)*.18,-.25,.25)*dt;
           // Only a sustained, strong shear draws a satellite out of a drop.
           if(b.stretch>.2 && stretch>1.45 && flowSpeed>unit*.3 &&
              pendingSplit<=0 && !b.bud && b.cooldown<=0 &&
@@ -830,8 +888,8 @@
         b.vx+=ax*dt;b.vy+=ay*dt;b.vz+=az*dt;
         const relax=1-Math.exp(-dt/(.74+.43*b.size));
         const vertical=Math.tanh(b.vy*9);
-        b.tiltX+=(clamp(b.vx*vertical*1.8,-.5,.5)-b.tiltX)*relax;
-        b.tiltZ+=(clamp(b.vz*vertical*1.8,-.5,.5)-b.tiltZ)*relax;
+        b.tiltX+=(clamp(b.vx*vertical*1.8+shearTiltX,-.52,.52)-b.tiltX)*relax;
+        b.tiltZ+=(clamp(b.vz*vertical*1.8+shearTiltZ,-.52,.52)-b.tiltZ)*relax;
       }
       for(const b of blobs)b.touching=null;
       for(let i=1;i<blobs.length;i++) {
@@ -886,10 +944,11 @@
         }
       }
       coalesce(dt,H);
-      const maxV=unit*(1.12+(1-viscosity)*.48);
+      const maxV=unit*(.98+(1-viscosity)*.46);
       for(let i=1;i<blobs.length;i++) {
         const b=blobs[i];
-        const v=Math.hypot(b.vx,b.vy,b.vz),limit=maxV*(1+1.8*(b.slip||0));
+        // Heavy bodies cannot be driven as fast as small drops.
+        const v=Math.hypot(b.vx,b.vy,b.vz),limit=maxV*clamp((coreUnit/b.r)**.85,.72,1.95)*(1+1.8*(b.slip||0));
         if(v>limit){b.vx*=limit/v;b.vy*=limit/v;b.vz*=limit/v;}
         b.x+=b.vx*dt;b.y+=b.vy*dt;b.z+=b.vz*dt;
         shapeBlob(b,dt);
