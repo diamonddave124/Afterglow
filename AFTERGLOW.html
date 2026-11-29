@@ -876,7 +876,9 @@
               // A rising drop that meets a sinking one rolls around it.
               let hx=-x,hz=-z,h=Math.hypot(hx,hz);
               if(h<reach*.08){const turn=a.phase+b.phase;hx=Math.cos(turn);hz=Math.sin(turn);h=1;}
-              const slide=(1-q)*3.2*unit*dt/h;
+              // Eased in with overlap so the roll starts softly instead of
+              // knocking the drops sideways the moment they touch.
+              const slide=(1-q)*(1-q)*.9*unit*dt/h;
               a.vx+=hx*slide*massA;a.vz+=hz*slide*massA;
               b.vx-=hx*slide*massB;b.vz-=hz*slide*massB;
             }
