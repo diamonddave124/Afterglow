@@ -1215,7 +1215,7 @@ function geometry(d,pr){const h=pr.height,{bottom:r,top:t,bh,ch,floor,high}=body
   heel:lathe([[.002,r*.85],[.010,r*.973],[.028,r*.978],[.035,r*.955]]),innerLip:lathe([[surf+.004,sr*.99],[surf+.010,sr*.999],[surf+.016,sr*.994]]),
   bulb:lathe([[.006,.001],[.007,r*.63],[.009,r*.80],[.015,r*.83],[.021,r*.80],[.022,.001]]),floor,high,R};}
 const cubeEdges=[0,1,2,3,4,5,6,7,0,2,1,3,4,6,5,7,0,4,1,5,2,6,3,7];
-function waxGrid(pr,quality){const R=pr.maxRadius+.025,H=pr.height*.965,nom=quality==='low'?24:quality==='high'?38:31;
+function waxGrid(pr,quality){const R=pr.maxRadius+.025,H=pr.height*.965,nom={low:24,high:38,close:40}[quality]||31;
  const nx=nom+2,nz=nx,ds=2*R/(nx-3),ny=clamp(Math.ceil(H/ds)+4,30,105),dy=(H+.02)/(ny-3),ox=-R-ds,oy=-dy-.005,wh=nx*ny,L=nx*ny*nz;
  const guards=new Float32Array(ny),walls=new Float32Array(ny);for(let j=0;j<ny;j++){const y=oy+j*dy;walls[j]=Math.max(.004,pr.radiusAt(y)-Math.min(.025,pr.radiusAt(y)*.095));let rr=Math.min(walls[j],pr.radiusAt(y-dy),pr.radiusAt(y+2*dy));if(pr.shape==='custom'||pr.shape==='deco'){for(const [yy,rad] of pr.points)if(yy>=y-dy&&yy<=y+dy*2)rr=Math.min(rr,rad)}guards[j]=Math.max(.002,rr-Math.min(.018,rr*.065));}
  return {nx,ny,nz,ds,dy,ox,oy,wh,L,H,guards,walls,rowLo:new Int16Array(ny*nz),rowHi:new Int16Array(ny*nz),grid:new Float32Array(L),optical:new Float32Array(L),map:new Int32Array(L),offs:[0,1,nx,nx+1,wh,wh+1,wh+nx,wh+nx+1],vals:new Float32Array(8),v:new Float32Array(32768),i:new Uint16Array(32768)};}
@@ -1308,7 +1308,7 @@ function waxMesh(sim,g){const {nx,ny,nz,ds,dy,ox,oy,wh,grid,map,vals,offs,guards
  let xx=0,yy=0,zz=0,n=0;for(let j=0;j<24;j+=2){const a=cubeEdges[j],b=cubeEdges[j+1];if((vals[a]<0)===(vals[b]<0))continue;const t=vals[a]/(vals[a]-vals[b]);xx+=(a&1)+t*((b&1)-(a&1));yy+=((a>>1)&1)+t*(((b>>1)&1)-((a>>1)&1));zz+=((a>>2)&1)+t*(((b>>2)&1)-((a>>2)&1));n++}
  xx/=n;yy/=n;zz/=n;let X=ox+(x+xx)*ds,Y=oy+(y+yy)*dy,Z=ox+(z+zz)*ds;
  const radius=Math.hypot(X,Z),mx=sim.profile.shape==='custom'||sim.profile.shape==='deco'?guards[y]:Math.max(.002,sim.profile.radiusAt(Y)-.013);if(radius>mx){X*=mx/radius;Z*=mx/radius}
- let dx=0,gy=0,dz=0,thickness=0;
+ let dx=0,gy=0,dz=0,thickness=0,sdf=0;
  for(let j=0;j<8;j++){
    const i=p+offs[j],gx=x+(j&1),jy=y+((j>>1)&1),kz=z+((j>>2)&1);
    const weight=((j&1)?xx:1-xx)*((j&2)?yy:1-yy)*((j&4)?zz:1-zz);
@@ -1316,8 +1316,13 @@ function waxMesh(sim,g){const {nx,ny,nz,ds,dy,ox,oy,wh,grid,map,vals,offs,guards
    gy+=weight*(grid[jy<ny-1?i+nx:i]-grid[jy?i-nx:i])/dy;
    dz+=weight*(grid[kz<nz-1?i+wh:i]-grid[kz?i-wh:i])/ds;
    thickness+=weight*optical[i];
+   sdf+=weight*vals[j];
  }
- const mag=Math.hypot(dx,gy,dz)||1;const off=nv*8;if(off+8>V.length){g.v=new Float32Array(V.length*2);g.v.set(V);V=g.v}V[off]=X;V[off+1]=Y;V[off+2]=Z;V[off+3]=dx/mag;V[off+4]=gy/mag;V[off+5]=dz/mag;V[off+6]=thickness;V[off+7]=Math.max(0,Math.min(dy,guards[y]-Math.hypot(X,Z),Y-.010,g.H-.009-Y));map[p]=nv++;
+ const mag=Math.hypot(dx,gy,dz)||1;
+ // One Newton step along the gradient puts the vertex on the surface itself
+ // rather than at the average of the cell's edge crossings.
+ if(!arcade&&mag>.001){const proj=clamp(sdf/mag,-ds*.42,ds*.42);X-=dx/mag*proj;Y=clamp(Y-gy/mag*proj,.010,g.H-.009);Z-=dz/mag*proj;const r2=Math.hypot(X,Z);if(r2>mx){X*=mx/r2;Z*=mx/r2}}
+ const off=nv*8;if(off+8>V.length){g.v=new Float32Array(V.length*2);g.v.set(V);V=g.v}V[off]=X;V[off+1]=Y;V[off+2]=Z;V[off+3]=dx/mag;V[off+4]=gy/mag;V[off+5]=dz/mag;V[off+6]=thickness;V[off+7]=Math.max(0,Math.min(dy,guards[y]-Math.hypot(X,Z),Y-.010,g.H-.009-Y));map[p]=nv++;
  if(y&&z&&(mask&1)!==((mask>>1)&1))quad(map[p],map[p-nx],map[p-nx-wh],map[p-wh]);if(x&&z&&(mask&1)!==((mask>>2)&1))quad(map[p],map[p-wh],map[p-wh-1],map[p-1]);if(x&&y&&(mask&1)!==((mask>>4)&1))quad(map[p],map[p-1],map[p-1-nx],map[p-nx]);}}
  // Surface nets leave a faint grid staircase along every silhouette, most
  // visible up close. A volume-neutral Taubin pass relaxes it into a smooth
@@ -1501,6 +1506,9 @@ function renderer(canvas){let gl=null,ctx=null,sim=null,F=null,stage=null,built=
  function render(d,cam,simulation,time,quality='balanced',resolutionScale=1){if(lost||disposed||!simulation)return;sim=simulation;F=viewFrame(canvas,cam,sim.profile,d);if(!F.box.width||!F.box.height)return;
  const target=fallbackCanvas||canvas,pixelDensity=Math.min(finite(globalThis.devicePixelRatio,1),quality==='high'?2:quality==='low'?1:1.55),ceiling=!gl?240000:quality==='high'?2000000:quality==='low'?580000:1180000,mult=resolutionScale*Math.min(pixelDensity,Math.sqrt(ceiling/(F.box.width*F.box.height)));const w=Math.max(1,Math.round(F.box.width*mult)),h=Math.max(1,Math.round(F.box.height*mult));if(target.width!==w||target.height!==h){target.width=w;target.height=h}
  const pr=sim.profile,signature=[d.capSize,d.baseSize,d.preset].join('/');if(pr!==stage||signature!==shapeKey){stage=pr;shapeKey=signature;if(gl&&built)for(const m of Object.values(built))unload(m);const geo=geometry(d,pr);built={};for(const [key,data] of Object.entries(geo))if(data.v)built[key]=gl?upload(data,gl.STATIC_DRAW):data;built.floor=geo.floor;built.high=geo.high;built.R=geo.R;grid=null;lastWax=-Infinity}
+ // Up close, facets in the wax silhouette become visible, so a zoomed-in
+ // view extracts the surface from a finer grid. Eco quality never does.
+ if(quality!=='low'&&quality!=='high'){const near=qualityKey==='close'?F.zoom>1.6:F.zoom>=1.75;if(near)quality='close';}
  artwork(d);const T=finite(time,0);if(!grid||qualityKey!==quality){grid=waxGrid(pr,quality);qualityKey=quality;lastWax=-Infinity}
  // Keep extraction on a steady clock through irregular display refreshes.
  const movingNeck=meshWorker&&sim.bonds.some(b=>b.gap>0&&Math.abs(
