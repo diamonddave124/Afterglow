@@ -1356,7 +1356,18 @@ function pickFrame(F,sim,px,py){if(!F||!sim)return null;const sx=((px-F.box.left
  // A box interval keeps picking precise in a very thin neck or near an end-on view.
  let near=0,far=Infinity;for(let i=0;i<3;i++){const lo=i===1?0:-pr.maxRadius,hi=i===1?pr.height*.965:pr.maxRadius;if(Math.abs(dir[i])<1e-8){if(o[i]<lo||o[i]>hi)return null;continue}const a=(lo-o[i])/dir[i],b=(hi-o[i])/dir[i];near=Math.max(near,Math.min(a,b));far=Math.min(far,Math.max(a,b))}if(near>far)return null;
  let first=null,last=null;for(let j=0;j<=96;j++){const t=near+(far-near)*j/96,x=o[0]+t*dir[0],y=o[1]+t*dir[1],z=o[2]+t*dir[2];if(Math.hypot(x,z)<=pr.radiusAt(y)){if(first===null)first=t;last=t}else if(first!==null)break}if(first===null)return null;
- const t=first*.55+last*.45;
+ // When the finger is over a drop, stir at that drop's own depth so the
+ // push lands in the wax rather than in the oil in front of or behind it.
+ let blobHit=Infinity;
+ for(const b of sim.blobs){
+   if(b.isPool)continue;
+   const ox=b.x-o[0],oy=b.y-o[1],oz=b.z-o[2];
+   const proj=ox*dir[0]+oy*dir[1]+oz*dir[2];
+   if(proj<first||proj>last)continue;
+   const rad=Math.max(b.rx,b.ry,b.rz)*1.25,d2=ox*ox+oy*oy+oz*oz-proj*proj;
+   if(d2<rad*rad)blobHit=Math.min(blobHit,proj-Math.sqrt(Math.max(0,rad*rad-d2))*.5);
+ }
+ const t=Number.isFinite(blobHit)?clamp(blobHit,first,last):first*.55+last*.45;
  return {x:o[0]+dir[0]*t,y:o[1]+dir[1]*t,z:o[2]+dir[2]*t};}
 function renderer(canvas){let gl=null,ctx=null,sim=null,F=null,stage=null,built=null,shapeKey='',wax=null,grid=null,wx=null,bub=null,lastWax=-Infinity,qualityKey='',lost=false,disposed=false;
  const options={alpha:true,antialias:true,depth:true,stencil:false,premultipliedAlpha:true,preserveDrawingBuffer:false,powerPreference:'low-power'};
