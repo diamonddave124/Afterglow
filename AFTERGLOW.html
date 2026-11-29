@@ -985,7 +985,7 @@ const color=(s,def='#cc813a')=>{const n=parseInt(String(s||def).replace('#',''),
 const finite=(n,f)=>Number.isFinite(n)?n:f;
 const VS=`attribute vec3 aP,aN; attribute vec2 aUV;
 uniform vec3 uEye,uRight,uUp,uForward; uniform vec2 uLens; uniform float uPixel,uH,uMat,uLiquidSurface; uniform vec2 uSlosh;
-uniform vec4 uBind[16];
+uniform vec4 uBind[16],uOilFlow;
 uniform vec3 uTravel[16],uDilation[16],uShear[16],uFlow[3];uniform vec4 uCores[16];
 varying float oilLight;
 varying vec3 P,N; varying vec2 UV;
@@ -1008,7 +1008,9 @@ void main(){P=aP; N=aN; UV=aUV;
  }
  if(uLiquidSurface>.5){
    float top=smoothstep(uH*.965-.12,uH*.965,P.y);
-   P.y+=dot(uSlosh,P.xz)*top;
+   // Fine rings run across the surface while it is disturbed.
+   float wave=sin(length(P.xz)*18.-uOilFlow.x*4.4)*uOilFlow.z*.0042*top;
+   P.y+=(dot(uSlosh,P.xz)+wave)*top;
    N.xz-=uSlosh*N.y*top;
  }
  if(uMat==2.){float y=P.y/uH;
@@ -1022,7 +1024,7 @@ void main(){P=aP; N=aN; UV=aUV;
  gl_Position=vec4(dot(q,uRight)*uLens.x,dot(q,uUp)*uLens.y,d*1.001001-.06003,d);gl_PointSize=clamp(aUV.x*uPixel/max(.15,d),1.,40.);}`;
 const FS=`precision highp float;
 varying float oilLight;varying vec3 P,N;varying vec2 UV;
-uniform vec3 uEye,uCol,uBulb,uWax,uOil;uniform vec4 uLights;uniform vec4 uSurf;uniform vec4 uArt;uniform vec4 uMap;
+uniform vec3 uEye,uCol,uBulb,uWax,uOil;uniform vec4 uLights;uniform vec4 uSurf;uniform vec4 uArt;uniform vec4 uMap;uniform vec4 uOilFlow;
 uniform float uH,uMat,uFinish,uClear,uRoom,uStyle;uniform sampler2D uTex;
 float sat(float x){return clamp(x,0.,1.);}float hsh(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
 float key(vec3 v,vec2 axis,float sharp){return pow(max(dot(normalize(v.xz+vec2(.0001)),axis),0.),sharp);}
@@ -1078,7 +1080,15 @@ void main(){vec3 n=normalize(N),v=normalize(uEye-P);float nv=sat(abs(dot(n,v))),
   // middle of a broad body reads as depth instead of a flat colour.
   float thin=pow(1.-nv,1.7);
   float soft=wrap*wrap;
-  float scatter=.05+.34*soft+.20*side+.07*sky+.13*through+.10*heel+.14*thin;
+  // A very faint, slow density variation, as in hand-poured wax.
+  float mottle=.022*sin(P.x*10.+P.y*6.5+uOilFlow.x*.15)*sin(P.z*10.-P.y*5.5-uOilFlow.x*.11);
+  float scatter=.05+.34*soft+.20*side+.07*sky+.13*through+.10*heel+.14*thin+mottle;
+  // Every drop's belly faces the bulb and carries a bright crescent of it.
+  float under=pow(sat(-n.y*.82+.22),1.55);
+  float crescent=under*(.36+.64*heel)*(.42+.58*through);
+  // Light diffusing out through thin paraffin edges.
+  float sssRim=pow(1.-nv,1.75)*(.32+.68*through)*(.42+.58*wrap);
+  vec3 radiant=mix(uBulb,vec3(1.,.98,.86),.36);
   c=mix(mix(deep,dense,.30+.70*through),lit,sat(scatter))*(.42+.68*hot+.13*room);
   // Upper surfaces face away from the heater and fall into a richer shade.
   c*=.74+.38*smoothstep(.0,.85,wrap);
@@ -1098,13 +1108,21 @@ void main(){vec3 n=normalize(N),v=normalize(uEye-P);float nv=sat(abs(dot(n,v))),
     vec3 warmBase=mix(pigment,sqrt(pigment*uBulb),.34)*1.06;
     vec3 body=mix(warmBase,pow(pigment,vec3(1.12)),smoothstep(.12,.78,y));
     float under=smoothstep(.25,.98,wrap)*through;
-    vec3 inner=body*(.36+.44*wrap+.24*through+.20*thin)+uBulb*(heel*.22+under*.24)*hot;
+    float facing=smoothstep(.25,.98,wrap)*through;
+    vec3 inner=body*(.36+.44*wrap+.24*through+.20*thin)+uBulb*(heel*.22+facing*.24)*hot;
     c=mix(c,inner*(.6+.5*hot),.6);
+    c+=mix(lit,radiant,.72)*hot*crescent*.34+mix(lit,uBulb,.56)*hot*sssRim*.22;
   }else if(uStyle>.5&&uStyle<1.5){
-    vec3 stain=mix(uBulb,uWax,smoothstep(.10,.68,y));
-    stain=mix(stain,uWax*vec3(1.,.18,.20),smoothstep(.45,1.,y));
-    float under=smoothstep(.30,.98,wrap)*through;
-    c=mix(c,stain*(.44+.50*wrap+.28*through)+uBulb*(heel*.27+under*.33)*hot,.85);
+    // Sundown: lemon-gold at the heater, luminous amber through the middle,
+    // deep glowing sunset red-orange toward the cap.
+    vec3 sunBase=mix(radiant,uBulb,.45);
+    vec3 sunMid=mix(uBulb,uWax,smoothstep(.08,.54,y));
+    vec3 sunTop=mix(sunMid,vec3(.96,.21,.05),smoothstep(.46,.95,y));
+    float belly=under*(.44+.56*heel)*(.45+.55*through);
+    vec3 sunWax=sunTop*(.46+.44*wrap+.28*through+mottle)
+                +sunBase*hot*(heel*.42+belly*.64+sssRim*.48)
+                +mix(sunTop,radiant,.42)*(.05*sheen);
+    c=mix(c,sunWax,.90);
   }else if(uStyle>1.5){
     float band=floor(clamp(.43*side+.37*wrap+.20*through,0.,.999)*5.)/4.;
     c=mix(mix(uBulb*.48,uWax,band),vec3(.91,1.,.93),smoothstep(.82,1.,band)*.55)*(.42+.65*hot);
@@ -1121,15 +1139,22 @@ void main(){vec3 n=normalize(N),v=normalize(uEye-P);float nv=sat(abs(dot(n,v))),
   }
  }else if(uMat<2.5){
   float haze=1.-uClear;float lower=exp(-y*4.4);c=mix(uOil,uBulb,lower*.30);c*=.33+.24*lower+.14*hot+.14*rim*strip;
+  // Faint silky ribbons of light drift through the oil, and run faster and
+  // brighter while it is stirred.
+  float ang=atan(P.z,P.x),flowT=uOilFlow.x*(.45+1.75*uOilFlow.y);
+  float ribbon=(.5+.5*sin(ang*3.+y*11.-flowT+sin(y*6.+uOilFlow.x*.32)*1.1))*(.5+.5*sin(ang*5.-y*8.+flowT*.75));
+  float currentGlow=ribbon*(.032*exp(-y*3.85)+.11*uOilFlow.y)*(.45+.55*glow)*step(uStyle,1.5);
+  c+=mix(uOil,uBulb,.62)*currentGlow*(.55+.45*hot);
   float aura=sat(oilLight*.67)*hot*(.23+.77*glow);c=mix(c,mix(uWax,uBulb,.36)*(.65+.24*lower),aura*.64);
   if(uStyle>.5&&uStyle<1.5){
-    c=mix(c,mix(uBulb,mix(uOil,vec3(.92,.032,.01),smoothstep(.42,.98,y)),smoothstep(.04,.65,y)),.76*hot);
+    vec3 sunOil=mix(mix(uBulb,vec3(1.,.96,.56),.30),mix(uOil,vec3(.90,.16,.03),smoothstep(.38,.96,y)),smoothstep(.04,.62,y));
+    c=mix(c,sunOil*(.72+.36*lower+aura*.35),.80*hot);
   }else if(uStyle<.5){
     // The tinted liquid carries the bulb's light upward and glows softly.
     vec3 lit=mix(mix(uBulb,uOil,.35),uOil,smoothstep(.0,.8,y));
     c=mix(c,lit*(.55+.38*lower),.58*hot);
   }
-  a=.105+haze*.20+f*.14+lower*(.075+.055*glow)+aura*.14;if(uStyle>.5&&uStyle<1.5)a+=.15*hot;else if(uStyle<.5)a+=hot*(.11+.10*lower)*(.55+.45*glow);c+=uBulb*hot*lower*.45;
+  a=.105+haze*.20+f*.14+lower*(.075+.055*glow)+aura*.14+currentGlow*.22;if(uStyle>.5&&uStyle<1.5)a+=.15*hot;else if(uStyle<.5)a+=hot*(.11+.10*lower)*(.55+.45*glow);c+=uBulb*hot*lower*.45;
  }else if(uMat<4.5){
   float back=1.-step(3.5,uMat),streak=strip*(.65+.35*band(y,.62,.34));float grazing=pow(1.-nv,7.);
   float lampSide=key(rr,normalize(vec2(.82,.57)),155.);float topBand=band(rr.y,.15,.045)*key(rr,normalize(vec2(.4,-.91)),5.);
@@ -1140,10 +1165,15 @@ void main(){vec3 n=normalize(N),v=normalize(uEye-P);float nv=sat(abs(dot(n,v))),
   vec3 refl=mix(vec3(.73,.84,.91),vec3(1.,.93,.78),.27+.49*streak);
   c=mix(uOil*.35,refl,sat(.16+edge*1.1+light*1.7));c+=uBulb*.18*exp(-4.2*y)*(grazing+.25);
   {vec4 ink=artwork();ink.a*=mix(1.,.61,back);float newA=ink.a+a*(1.-ink.a);c=(ink.rgb*(.73+.20*nv+.18*streak)*ink.a+c*a*(1.-ink.a))/max(.001,newA);a=newA;}
- }else if(uMat<5.5){c=mix(uOil*.7,vec3(.78,.84,.80),.42+.24*strip);a=.19+.21*(1.-nv)+.18*rim*strip;}
+ }else if(uMat<5.5){float menRim=pow(1.-nv,2.1);c=mix(uOil*.68,vec3(.86,.91,.88),.42+.28*strip+.22*menRim)+uBulb*.09*hot;a=.20+.25*(1.-nv)+(.20+.10*uOilFlow.z)*rim*strip;}
  else if(uMat<6.5){c=mix(uBulb,vec3(1.,.94,.67),.56)*(.68+.48*hot);a=.87;}
  else if(uMat<7.5){vec2 k=gl_PointCoord*2.-1.;float d=dot(k,k);if(d>1.)discard;
-  float edge=smoothstep(.38,1.,d);float gleam=exp(-12.*dot(k-vec2(-.32,-.38),k-vec2(-.32,-.38))); c=mix(uBulb,vec3(.83,.92,.95),.52);a=(.05+edge*.22+gleam*.55)*(.45+.55*rim)*UV.y;
+  // Gas bubbles are clear rings with a glint. Micro-beads of wax suspended
+  // in the oil are soft golden points that brighten while it is stirred.
+  float isMote=step(.5,N.x);
+  float edge=smoothstep(.38,1.,d);float gleam=exp(-12.*dot(k-vec2(-.32,-.38),k-vec2(-.32,-.38)));
+  c=mix(mix(uBulb,vec3(.88,.94,.95),.42),mix(uBulb,vec3(1.,.97,.82),.68),isMote);
+  a=mix((.05+edge*.22+gleam*.55)*(.45+.55*rim),exp(-4.2*d)*(.28+.32*uOilFlow.y)*(.60+.40*hot),isMote)*UV.y;
  }else if(uMat<8.5){c=uCol*(.38+.24*strip+.22*front+.13*right);}else{
   float rimBand=pow(1.-nv,5.4);c=mix(vec3(.64,.82,.85),uBulb,.23);a=(.08+.34*rim)*rimBand;
  }
@@ -1374,7 +1404,7 @@ function renderer(canvas){let gl=null,ctx=null,sim=null,F=null,stage=null,built=
  try{gl=canvas.getContext('webgl',options)||canvas.getContext('experimental-webgl',options)}catch(e){}
  let prog,bg,loc,back,quad,tex,requestedArt='',loadedArt='',decalImage=null,artAspect=1;
  let fallbackCanvas=null;
- function init(){prog=makeProgram(gl,VS,FS);bg=makeProgram(gl,BVS,BFS);loc={};back={};for(const key of ['aP','aN','aUV'])loc[key]=gl.getAttribLocation(prog,key);for(const key of ['uEye','uRight','uUp','uForward','uLens','uPixel','uCol','uBulb','uWax','uOil','uLights','uSurf','uArt','uMap','uH','uMat','uFinish','uClear','uRoom','uTex','uCores[0]','uBind[0]','uTravel[0]','uDilation[0]','uShear[0]','uStyle','uSlosh','uLiquidSurface','uFlow[0]'])loc[key]=gl.getUniformLocation(prog,key);
+ function init(){prog=makeProgram(gl,VS,FS);bg=makeProgram(gl,BVS,BFS);loc={};back={};for(const key of ['aP','aN','aUV'])loc[key]=gl.getAttribLocation(prog,key);for(const key of ['uEye','uRight','uUp','uForward','uLens','uPixel','uCol','uBulb','uWax','uOil','uLights','uSurf','uArt','uMap','uH','uMat','uFinish','uClear','uRoom','uTex','uCores[0]','uBind[0]','uTravel[0]','uDilation[0]','uShear[0]','uStyle','uSlosh','uLiquidSurface','uFlow[0]','uOilFlow'])loc[key]=gl.getUniformLocation(prog,key);
  back.aP=gl.getAttribLocation(bg,'aP');for(const key of ['uBase','uMid','uSpan','uBulb','uSet'])back[key]=gl.getUniformLocation(bg,key);
  quad=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,quad);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);
  tex=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,tex);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array([0,0,0,0]));for(const f of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,f,gl.CLAMP_TO_EDGE);for(const f of [gl.TEXTURE_MAG_FILTER,gl.TEXTURE_MIN_FILTER])gl.texParameteri(gl.TEXTURE_2D,f,gl.LINEAR);
@@ -1419,13 +1449,17 @@ function renderer(canvas){let gl=null,ctx=null,sim=null,F=null,stage=null,built=
    wax=mesh;wx=upload(mesh,gl.DYNAMIC_DRAW,wx);anchors=pose.bodies;
    bind.fill(0);bind.set(pose.bind);radii.set(pose.radii);strainAtMesh.set(pose.strain);
  }
- const bubbles=new Float32Array(92*8), flowUniforms=new Float32Array(9);
- const bubbleSeeds=Array.from({length:92},(_,i)=>{
+ // Seeds 0-91 are the gas bubbles set by the Fine bubbles slider. Seeds
+ // 92-159 are fine golden micro-beads of wax that hang in the oil and trace
+ // its currents, as in a real lamp.
+ const bubbles=new Float32Array(160*8), flowUniforms=new Float32Array(9);
+ const bubbleSeeds=Array.from({length:160},(_,i)=>{
    const random=n=>{const v=Math.sin((i+1)*(n*13.13+27.71))*1731.31;return v-Math.floor(v)};
-   return {offset:random(1),angle:random(2)*TAU,radius:Math.sqrt(random(3))*.87,
-           rise:.010+random(4)*.017,size:.007+random(4)*.012};
+   const mote=i>=92;
+   return {offset:random(1),angle:random(2)*TAU,radius:Math.sqrt(random(3))*(mote?.93:.87),
+           rise:mote?.002+random(4)*.005:.010+random(4)*.017,size:mote?.0042+random(4)*.0058:.007+random(4)*.012,mote};
  });
- const bubblePaths=new Float32Array(92*3), flow={x:0,y:0,z:0}, thermal={x:0,y:0,z:0};
+ const bubblePaths=new Float32Array(160*3), flow={x:0,y:0,z:0}, thermal={x:0,y:0,z:0};
  let bubbleSimulation=null,bubbleProfile=null,bubbleTime=0;
  function seedBubble(pr,seed,offset,out,i,time){
    const y=pr.height*(.025+offset*.918),radius=pr.radiusAt(y)*seed.radius;
@@ -1433,7 +1467,7 @@ function renderer(canvas){let gl=null,ctx=null,sim=null,F=null,stage=null,built=
    out[i]=Math.cos(angle)*radius;out[i+1]=y;out[i+2]=Math.sin(angle)*radius;
  }
  function bubbleMesh(pr,amount,time){
-   const count=Math.floor(clamp(amount,0,1)*92),now=sim.time;
+   const count=Math.floor(clamp(amount,0,1)*92),motes=sim.arcade?0:68,now=sim.time;
    if(sim!==bubbleSimulation||pr!==bubbleProfile){
      bubbleSimulation=sim;bubbleProfile=pr;bubbleTime=now;
      bubbleSeeds.forEach((seed,i)=>seedBubble(pr,seed,seed.offset,bubblePaths,i*3,0));
@@ -1441,25 +1475,28 @@ function renderer(canvas){let gl=null,ctx=null,sim=null,F=null,stage=null,built=
    const dt=clamp(now-bubbleTime,0,.12),top=pr.height*.957;
    bubbleTime=now;
    // Fine gas bubbles have a small buoyant slip, but otherwise ride the oil.
-   for(let i=0;i<count;i++){
-     const seed=bubbleSeeds[i],slot=i*3,off=i*8;
+   // Micro-beads are nearly neutrally buoyant and follow it more closely.
+   let n=0;
+   for(let j=0;j<count+motes;j++){
+     const i=j<count?j:92+j-count,seed=bubbleSeeds[i],slot=i*3,off=n*8,ride=seed.mote?.94:.77;
      let x=bubblePaths[slot],y=bubblePaths[slot+1],z=bubblePaths[slot+2];
      sim.sampleOil(x,y,z,flow);
      sim.convection(x,y,z,thermal);
-     x+=(flow.x*.77+thermal.x-z*.018)*dt;
-     z+=(flow.z*.77+thermal.z+x*.018)*dt;
-     y+=(flow.y*.77+thermal.y+seed.rise*pr.height)*dt;
-     if(y>=top){seedBubble(pr,seed,0,bubblePaths,slot,time);x=bubblePaths[slot];y=bubblePaths[slot+1];z=bubblePaths[slot+2];}
+     x+=(flow.x*ride+thermal.x-z*.018)*dt;
+     z+=(flow.z*ride+thermal.z+x*.018)*dt;
+     y+=(flow.y*ride+thermal.y+seed.rise*pr.height)*dt;
+     if(y>=top||y<.014*pr.height){seedBubble(pr,seed,y>=top?0:.96,bubblePaths,slot,time);x=bubblePaths[slot];y=bubblePaths[slot+1];z=bubblePaths[slot+2];}
      y=Math.max(.016*pr.height,y);
      const wall=pr.radiusAt(y)*.89,radial=Math.hypot(x,z);
      if(radial>wall){x*=wall/radial;z*=wall/radial;}
      bubblePaths[slot]=bubbles[off]=x;
      bubblePaths[slot+1]=bubbles[off+1]=y;
      bubblePaths[slot+2]=bubbles[off+2]=z;
-     bubbles[off+4]=1;bubbles[off+6]=seed.size*(.62+.8*pr.maxRadius);
+     bubbles[off+3]=seed.mote?1:0;bubbles[off+4]=1;bubbles[off+5]=0;bubbles[off+6]=seed.size*(.62+.8*pr.maxRadius);
      bubbles[off+7]=clamp(Math.min(y-pr.height*.016,top-y)/(.06*pr.height),0,1);
+     n++;
    }
-   return {v:bubbles.subarray(0,count*8)};
+   return {v:bubbles.subarray(0,n*8)};
  }
  function render(d,cam,simulation,time,quality='balanced',resolutionScale=1){if(lost||disposed||!simulation)return;sim=simulation;F=viewFrame(canvas,cam,sim.profile,d);if(!F.box.width||!F.box.height)return;
  const target=fallbackCanvas||canvas,pixelDensity=Math.min(finite(globalThis.devicePixelRatio,1),quality==='high'?2:quality==='low'?1:1.55),ceiling=!gl?240000:quality==='high'?2000000:quality==='low'?580000:1180000,mult=resolutionScale*Math.min(pixelDensity,Math.sqrt(ceiling/(F.box.width*F.box.height)));const w=Math.max(1,Math.round(F.box.width*mult)),h=Math.max(1,Math.round(F.box.height*mult));if(target.width!==w||target.height!==h){target.width=w;target.height=h}
@@ -1509,6 +1546,7 @@ function renderer(canvas){let gl=null,ctx=null,sim=null,F=null,stage=null,built=
  gl.useProgram(bg);gl.bindBuffer(gl.ARRAY_BUFFER,quad);for(const k of [loc.aN,loc.aUV])gl.disableVertexAttribArray(k);gl.enableVertexAttribArray(back.aP);gl.vertexAttribPointer(back.aP,2,gl.FLOAT,false,0,0);const floor=project(F,0,built.floor,0),mid=project(F,0,pr.height*.32,0),top=project(F,0,built.high,0);gl.uniform2f(back.uBase,floor.nx,floor.ny);gl.uniform2f(back.uMid,mid.nx,mid.ny);gl.uniform2f(back.uSpan,F.aspect,Math.max(.45,Math.abs(top.ny-floor.ny),F.zoom*1.25));gl.uniform3fv(back.uBulb,bulb);gl.uniform4f(back.uSet,amp,glow,room,Math.sin(F.pitch));gl.drawArrays(gl.TRIANGLE_STRIP,0,4);gl.disableVertexAttribArray(back.aP);
  gl.useProgram(prog);for(const a of [loc.aP,loc.aN,loc.aUV])gl.enableVertexAttribArray(a);gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);gl.uniform3fv(loc.uEye,F.eye);gl.uniform3fv(loc.uRight,F.right);gl.uniform3fv(loc.uUp,F.up);gl.uniform3fv(loc.uForward,F.forward);gl.uniform2f(loc.uLens,F.fx,F.f);gl.uniform1f(loc.uPixel,h*F.f*.5);gl.uniform1f(loc.uH,pr.height);gl.uniform3fv(loc.uBulb,bulb);gl.uniform3fv(loc.uWax,waxC);gl.uniform3fv(loc.uOil,oil);gl.uniform4f(loc.uLights,amp,rim,glow,room);gl.uniform1f(loc.uClear,clarity);gl.uniform1f(loc.uRoom,d.room==='studio'?2:d.room==='midnight'?1:0);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tex);gl.uniform1i(loc.uTex,0);
  gl.uniform2f(loc.uSlosh,sim.surface.x,sim.surface.z);
+ gl.uniform4f(loc.uOilFlow,T,sim.oilEnergy||0,sim.surface.ripple||0,0);
  for(let i=0;i<3;i++){
    sim.sampleOil(0,pr.height*(.18+i*.32),0,flow);
    const speed=Math.hypot(flow.x,flow.y,flow.z),k=speed>.65?.65/speed:1;
@@ -1582,7 +1620,7 @@ function paintFallback(ctx,F,d,pr,geo,wax,sim,bb,artImage){const w=ctx.canvas.wi
  batch(geo.base,0,base,1,true,'base',d.baseFinish);batch(geo.cap,0,cap,1,true,'cap',d.capFinish);batch(geo.lowerRing,0,base,1,true);batch(geo.baseBead,0,base,1,true);batch(geo.capRing,0,cap,1,true);batch(geo.capBead,0,cap,1,true);batch(geo.foot,8,base,1,true);batch(geo.bulb,6,bulb,0,true);batch(geo.glass,3,oil,-1,false,'glass');batch(geo.oil,2,oil,-1,false);cache.background=new Uint8ClampedArray(buf);cache.baseDepth=new Float32Array(D);
  // Composite the front optical layers once per camera/material change.
  buf.fill(0);batch(geo.oil,2,oil,1,false);batch(geo.innerLip,5,oil,1,false);batch(geo.heel,5,oil,1,false);batch(geo.glass,4,oil,1,false,'glass');cache.foreground=new Uint8ClampedArray(buf);}
- buf.set(cache.background);D.set(cache.baseDepth);batch(wax,1,waxC,0,true);batch(geo.meniscus,5,oil,0,false);for(let k=0;k<bb.v.length;k+=8){const p=project(F,bb.v[k],bb.v[k+1],bb.v[k+2]),x=Math.floor((p.nx+1)*w*.5),y=Math.floor((1-p.ny)*h*.5),i=y*w+x;if(x>=0&&y>=0&&x<w&&y<h&&D[i]>p.depth){const off=i*4;buf[off]=166;buf[off+1]=161;buf[off+2]=140;buf[off+3]=155}}
+ buf.set(cache.background);D.set(cache.baseDepth);batch(wax,1,waxC,0,true);batch(geo.meniscus,5,oil,0,false);for(let k=0;k<bb.v.length;k+=8){if(bb.v[k+3])continue;const p=project(F,bb.v[k],bb.v[k+1],bb.v[k+2]),x=Math.floor((p.nx+1)*w*.5),y=Math.floor((1-p.ny)*h*.5),i=y*w+x;if(x>=0&&y>=0&&x<w&&y<h&&D[i]>p.depth){const off=i*4;buf[off]=166;buf[off+1]=161;buf[off+2]=140;buf[off+3]=155}}
  const front=cache.foreground;for(let i=3;i<buf.length;i+=4){if(!front[i])continue;const a=front[i]/255,da=buf[i]/255,na=a+da*(1-a),v1=a/na,v0=1-v1;buf[i-3]=front[i-3]*v1+buf[i-3]*v0;buf[i-2]=front[i-2]*v1+buf[i-2]*v0;buf[i-1]=front[i-1]*v1+buf[i-1]*v0;buf[i]=na*255}ctx.putImageData(img,0,0);
 }
 globalThis.AfterglowRenderer=renderer;
