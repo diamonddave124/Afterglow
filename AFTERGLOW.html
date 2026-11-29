@@ -17,8 +17,8 @@
    <div id="room"></div><canvas id="lamp" aria-label="Stir the oil, or drag around the lamp to orbit" tabindex="0"></canvas>
    <div class="stage-heading"><div class="live"><i></i><span id="liveText">Live preview</span></div><h1 id="lampName">Honey Hour</h1><div class="spec" id="lampSpec">Classic rocket <span> / </span> Brushed brass</div></div>
    <button class="save-btn" id="saveBtn"></button>
-   <div class="stage-controls"><div class="cam-bar"><button id="stirBtn" class="toolbtn" aria-pressed="true"></button><button id="orbitBtn" class="toolbtn" aria-pressed="false"></button><i class="divider"></i><button class="tool-icon" id="lessZoom" aria-label="Zoom out" title="Zoom out"></button><output id="zoomRead">100%</output><button class="tool-icon" id="moreZoom" aria-label="Zoom in" title="Zoom in"></button><i class="divider"></i><button class="tool-icon" id="recenter" aria-label="Recenter camera" title="Recenter camera"></button></div>
-   <div class="hint"><span class="hint-dot"></span><span id="hintText">Flick the wax or stir the oil. Drag the room to orbit.</span></div></div>
+   <div class="stage-controls"><div class="cam-bar"><button id="stirBtn" class="toolbtn" aria-pressed="true"></button><button id="orbitBtn" class="toolbtn" aria-pressed="false"></button><i class="divider"></i><button class="tool-icon" id="lessZoom" aria-label="Zoom out" title="Zoom out"></button><output id="zoomRead">100%</output><button class="tool-icon" id="moreZoom" aria-label="Zoom in" title="Zoom in"></button><i class="divider"></i><button class="tool-icon" id="recenter" aria-label="Recenter camera" title="Recenter camera"></button><button class="tool-icon" id="resetWax" aria-label="Settle the wax" title="Settle the wax"></button></div>
+   <div class="hint"><span class="hint-dot"></span><span id="hintText">Grab and pull the wax, or stir the oil. Drag the room to orbit.</span></div></div>
    <div class="amb-fade" id="ambFade"></div><button id="leaveAmbient" title="Return to studio" aria-label="Return to studio"></button>
  </section>
  <aside id="editor" aria-label="Lamp design controls">
@@ -295,7 +295,7 @@
 
   function create(initial = {}) {
     let d = initial, profile = makeProfile(d), uid=0, t=0;
-    let profileKey='', quality='balanced', pendingSplit=0, stroke=null;
+    let profileKey='', quality='balanced', pendingSplit=0, stroke=null, grab=null;
     let warmth, viscosity, motion, bodySize, quantity, targetCount, coreUnit;
     let pool, blobs=[], bonds=[], oilField=null, oilTime=0, oilActive=false, absorbed=0, oilEnergy=0;
     const impulses=[];
@@ -316,7 +316,7 @@
       return out;
     }
     function clearOil() {
-      oilField=null;oilTime=0;oilActive=false;oilEnergy=0;impulses.length=0;stroke=null;
+      oilField=null;oilTime=0;oilActive=false;oilEnergy=0;impulses.length=0;stroke=null;grab=null;
       surface.x=surface.z=surface.vx=surface.vz=surface.ripple=0;
     }
 
@@ -458,7 +458,8 @@
                       -.47*Math.max(nearbyTop,nearbyFloor)+b.wobble*.24;
       b.extension+=(clamp(extension,.57,2.55)-b.extension)*relax;
       const elongation=b.extension;
-      const taper=Math.tanh(speed*9)*(.12+.34*tension+.14*b.stretch)*(1-.72*Math.max(nearbyTop,nearbyFloor));
+      // A drop hanging on a pulled thread is led by the thread, not trailing a tail.
+      const taper=b.towed>0?0:Math.tanh(speed*9)*(.12+.34*tension+.14*b.stretch)*(1-.72*Math.max(nearbyTop,nearbyFloor));
       b.taper+=(taper-b.taper)*relax;
       b.ry=Math.min(b.r*elongation,H*.19);
       const low=.014*H+b.ry,high=surface-.009*H-b.ry;
@@ -499,7 +500,7 @@
     }
     const sim = {
       get arcade(){return d.preset==='arcade';}, get profile(){return profile;}, get blobs(){return blobs;}, get time(){return t;},
-      get currents(){return oilActive || impulses.length>0;}, get oilEnergy(){return oilEnergy;}, get surface(){return surface;}, get bonds(){return bonds;}, sampleOil, convection,
+      get currents(){return oilActive || impulses.length>0;}, get oilEnergy(){return oilEnergy;}, get grab(){return grab;}, get surface(){return surface;}, get bonds(){return bonds;}, sampleOil, convection,
       setQuality(value){quality=value;},
       setDesign(next={}) {
         const nextKey=updateProfileKey(next), old=profile;
@@ -556,48 +557,119 @@
         // and takes hold of it sooner.
         const radius=clamp(wall*.62,.14*unit,.38*unit)*(.9+.24*viscosity);
         const grip=1-Math.exp(-dt*(1+.7*Math.min(3,speed/unit))/(.075-.035*viscosity));
-        impulses.push({x,y,z,radius,grip,target:[stroke.vx,stroke.vy,stroke.vz]});
-        // A fingertip that passes through a drop takes hold of it directly.
-        // The drop is carried at the finger's pace and, on a quick release,
-        // keeps that momentum: it is flung, coasting through the oil.
+        impulses.push({x,y,z,radius:radius*(grab?.45:1),grip:grip*(grab?.5:1),target:[stroke.vx,stroke.vy,stroke.vz]});
+        // The fingertip takes hold of the wax it touches. On a large drop only
+        // the wax under the finger goes with it, as its own lobe; the rest of
+        // the drop stays behind, joined by a viscous thread that drags it
+        // along, lags, stretches and can snap. A small drop is held whole.
         const fling=3.1*unit, cap=fling*Math.tanh(speed/fling)/speed;
         stroke.gx+=(dx/dt*cap-stroke.gx)*smoothing;
         stroke.gy+=(dy/dt*cap-stroke.gy)*smoothing;
         stroke.gz+=(dz/dt*cap-stroke.gz)*smoothing;
         const ray=view&&[view.x,view.y,view.z].every(Number.isFinite)?view:null;
         const rayLength=ray?Math.hypot(ray.x,ray.y,ray.z)||1:1;
-        const fingertip=.085*unit, hold=1-Math.exp(-dt/.03);
-        for(const b of blobs) {
-          if(b.isPool)continue;
-          let ox=b.x-point.x,oy=b.y-point.y,oz=b.z-point.z;
-          if(ray){const along=(ox*ray.x+oy*ray.y+oz*ray.z)/(rayLength*rayLength);ox-=ray.x*along;oy-=ray.y*along;oz-=ray.z*along;}
-          const reach=Math.max(b.rx,b.ry,b.rz)*.92;
-          const touch=clamp(1-(Math.hypot(ox,oy,oz)-reach)/fingertip,0,1);
-          if(touch<=0)continue;
-          const k=hold*touch*touch*(3-2*touch);
-          // The wax under the fingertip leads and the rest of the drop
-          // follows a moment later, so a pulled drop is drawn out along the
-          // pull, longer for a quicker pull, instead of sliding as a rigid oval.
-          b.vx+=(stroke.gx-b.vx)*k*.8;b.vy+=(stroke.gy-b.vy)*k*.8;b.vz+=(stroke.gz-b.vz)*k*.8;
-          b.slip=Math.max(b.slip||0,touch);
-          const pace=Math.hypot(stroke.gx,stroke.gy,stroke.gz);
-          if(pace>unit*.04) {
-            const want=Math.min(1.1,.45+.7*pace/unit)*touch;
-            const px=b.pullX||0,py=b.pullY||0,pz=b.pullZ||0;
-            const sign=px*stroke.gx+py*stroke.gy+pz*stroke.gz<0?-1:1,scale=sign*want/pace;
-            const grow=1-Math.exp(-dt/(.14+.12*viscosity));
-            b.pullX=px+(stroke.gx*scale-px)*grow;b.pullY=py+(stroke.gy*scale-py)*grow;b.pullZ=pz+(stroke.gz*scale-pz)*grow;
-            // A quick, hard pull on a big drop tears a piece away with the finger.
-            const drawn=Math.hypot(b.pullX,b.pullY,b.pullZ);
-            if(drawn>.92&&want>.95&&touch>.6&&!b.bud&&b.cooldown<=0&&b.r>coreUnit*.72&&pendingSplit<=0&&
-               blobs.filter(other=>other.bud).length<2) {
-              split(b,{dx:stroke.gx/pace,dy:stroke.gy/pace,dz:stroke.gz/pace});
-            }
+        const rx=ray?ray.x/rayLength:0,ry=ray?ray.y/rayLength:0,rz=ray?ray.z/rayLength:0;
+        if(grab&&!blobs.includes(grab.handle))grab=null;
+        if(!grab){
+          let best=null,bestTouch=.5,bestOffset=null;
+          for(const b of blobs) {
+            if(b.isPool||b.draining)continue;
+            let ox=point.x-b.x,oy=point.y-b.y,oz=point.z-b.z;
+            const along=ox*rx+oy*ry+oz*rz;ox-=rx*along;oy-=ry*along;oz-=rz*along;
+            const reach=Math.max(b.rx,b.ry,b.rz)*.92;
+            const touch=clamp(1-(Math.hypot(ox,oy,oz)-reach)/(.085*unit),0,1);
+            if(touch>bestTouch){best=b;bestTouch=touch;bestOffset=[ox,oy,oz];}
           }
+          if(best)takeHold(best,bestOffset,ray?[rx,ry,rz]:null);
+        }
+        if(grab) {
+          // The finger works in the plane it first touched, at the depth of
+          // the wax it caught, so the lobe does not jump toward or away.
+          let tx=point.x,ty=point.y,tz=point.z;
+          if(grab.ray){const [gx,gy,gz]=grab.ray,shift=grab.depth-(tx*gx+ty*gy+tz*gz);tx+=gx*shift;ty+=gy*shift;tz+=gz*shift;}
+          const top=profile.height*.965;ty=clamp(ty,top*.05,top*.95);
+          const room=profile.radiusAt(ty)*.86,out=Math.hypot(tx,tz);
+          if(out>room){tx*=room/out;tz*=room/out;}
+          grab.tx=tx;grab.ty=ty;grab.tz=tz;grab.vx=stroke.gx;grab.vy=stroke.gy;grab.vz=stroke.gz;
         }
       },
-      release() { stroke=null; }
+      release() {
+        // A lobe let go keeps the finger's momentum and coasts. If its thread
+        // is still whole, the thread draws it back into the drop it came from.
+        if(grab){const h=grab.handle;h.slip=Math.max(h.slip||0,1);grab=null;}
+        stroke=null;
+      },
+      // Settle the lamp back to its resting state without changing the design.
+      resetWax(){reset();}
     };
+    function takeHold(b,offset,ray) {
+      const vol=b.size**3;
+      let [ux,uy,uz]=offset;const reach=Math.hypot(ux,uy,uz);
+      const depth=ray?b.x*ray[0]+b.y*ray[1]+b.z*ray[2]:0;
+      // Wax too small to divide, or a lamp already full of pieces: hold it whole.
+      if(b.size<.55||b.bud||blobs.length>=16||blobs.filter(o=>!o.isPool).length>=targetCount+3) {grab={handle:b,ray,depth};return;}
+      if(reach<b.r*.12){
+        const pace=Math.hypot(stroke.gx,stroke.gy,stroke.gz);
+        if(pace>1e-5){ux=stroke.gx;uy=stroke.gy;uz=stroke.gz;}else{ux=0;uy=1;uz=0;}
+      }
+      const len=Math.hypot(ux,uy,uz)||1;ux/=len;uy/=len;uz/=len;
+      // Grabbing near the middle takes more of the drop than catching its edge.
+      const centre=clamp(1-reach/Math.max(b.r,1e-4),0,1),share=.30+.14*centre;
+      const held=vol*share,rest=vol-held,offsetLength=b.r*.42,back=offsetLength*held/rest;
+      const handle=particle(b.index,{
+        size:Math.cbrt(held),r:b.r*Math.cbrt(share),x:b.x+ux*offsetLength,y:b.y+uy*offsetLength,z:b.z+uz*offsetLength,
+        vx:b.vx,vy:b.vy,vz:b.vz,heat:b.heat,direction:b.direction,phase:b.phase,tether:b.id,cooldown:2,
+        rx:b.rx*Math.cbrt(share),ry:b.ry*Math.cbrt(share),rz:b.rz*Math.cbrt(share)
+      });
+      b.x-=ux*back;b.y-=uy*back;b.z-=uz*back;
+      // Dividing a drop by hand should not also shed stray droplets from it.
+      resize(b,rest);b.mergeTime=0;b.cooldown=Math.max(b.cooldown,2);pendingSplit=Math.max(pendingSplit,1);
+      shapeBlob(handle,.016);shapeBlob(b,.016);
+      bonds.push({a:b,b:handle,wet:1,age:0,pinch:0,retraction:0,tether:true,rate:0});
+      handle.lobe=true;
+      grab={handle,ray,depth:ray?handle.x*ray[0]+handle.y*ray[1]+handle.z*ray[2]:0};
+    }
+    // A pulled lobe and the drop it came from are joined by a thread of warm
+    // wax. Its pull grows with its length and with how fast it is drawn out,
+    // and weakens as it thins. Unheld, it reels the two back together, and
+    // once they touch they flow back into one drop.
+    function tethers(dt,unit) {
+      if(grab&&!blobs.includes(grab.handle))grab=null;
+      if(grab&&grab.tx!==undefined) {
+        const h=grab.handle,k=1-Math.exp(-dt/.03);
+        h.vx+=((grab.tx-h.x)*16+grab.vx-h.vx)*k;
+        h.vy+=((grab.ty-h.y)*16+grab.vy-h.vy)*k;
+        h.vz+=((grab.tz-h.z)*16+grab.vz-h.vz)*k;
+        h.slip=Math.max(h.slip||0,.85);h.towed=.6;
+      }
+      for(const h of blobs) {
+        if(!h.tether)continue;
+        const body=blobs.find(o=>o.id===h.tether);
+        const bond=body&&bonds.find(q=>q.tether&&q.a===body&&q.b===h);
+        if(!body||!bond||bond.broken){delete h.tether;continue;}
+        if(bond.gap===undefined)continue;
+        const held=grab&&grab.handle===h,scale=Math.min(body.r,h.r);
+        const nx=bond.nx,ny=bond.ny,nz=bond.nz;
+        if(!held&&bond.gap<-.15*scale) {
+          // Back in contact: the lobe melts into the drop again.
+          h.draining=body.id;delete h.tether;bond.tether=false;continue;
+        }
+        const opening=(h.vx-body.vx)*nx+(h.vy-body.vy)*ny+(h.vz-body.vz)*nz;
+        const thin=1-.55*bond.pinch;
+        const tension=((1.2+1.6*viscosity)*Math.max(0,bond.gap+.2*scale)+(.8+.7*viscosity)*Math.max(0,opening))*thin*unit;
+        const hv=h.size**3,bv=body.size**3,total=hv+bv;
+        // The heavier side moves less.
+        const toBody=tension*clamp(1.6*hv/total,.25,1.1)*dt, toHandle=held?0:tension*clamp(1.6*bv/total,.25,1.1)*dt;
+        body.vx+=nx*toBody;body.vy+=ny*toBody;body.vz+=nz*toBody;
+        h.vx-=nx*toHandle;h.vy-=ny*toHandle;h.vz-=nz*toHandle;
+        // Both ends are drawn out toward each other along the thread.
+        // Gently: the thread itself carries most of the stretch, so the drops
+        // stay round-bodied rather than turning into spindles.
+        const draw=.10+.26*clamp((bond.gap+.15*scale)/(1.4*scale),0,1);
+        body.towed=h.towed=.6;
+        for(const [b,s,k] of [[body,1,1],[h,-1,.7]]){b.pullX=nx*draw*s*k;b.pullY=ny*draw*s*k;b.pullZ=nz*draw*s*k;}
+      }
+    }
     function split(parent,c) {
       // A torn-off lobe is a real piece of the drop (13% of it), not a speck.
       const total=parent.size**3,seed=total*.008,r=parent.r;
@@ -648,7 +720,8 @@
       for(let i=0;i<blobs.length;i++) for(let j=i+1;j<blobs.length;j++) {
         const a=blobs[i], b=blobs[j], dx=b.x-a.x,dy=b.y-a.y,dz=b.z-a.z;
         const distance=Math.hypot(dx,dy,dz);
-        if(distance<.0001 || distance>Math.max(a.rx,a.ry,a.rz)+Math.max(b.rx,b.ry,b.rz)+3*Math.min(a.r,b.r))continue;
+        const tied=b.tether===a.id||(bonds.length&&bonds.some(q=>q.tether&&q.a===a&&q.b===b));
+        if(distance<.0001 || !tied&&distance>Math.max(a.rx,a.ry,a.rz)+Math.max(b.rx,b.ry,b.rz)+3*Math.min(a.r,b.r))continue;
         const nx=dx/distance,ny=dy/distance,nz=dz/distance;
         const ra=support(a,nx,ny,nz),rb=support(b,-nx,-ny,-nz);
         const gap=distance-ra-rb, scale=Math.min(a.r,b.r);
@@ -662,8 +735,21 @@
         if(!bond)continue;
         // Pinched filaments retract into their own two drops. Reconnection
         // requires fresh contact, even if the drops pass each other again.
-        const span=scale*(a.isPool?3.35:1.05)*(.84+.34*viscosity);
-        if(!bond.broken && gap>=span*.86){
+        let span=scale*(a.isPool?3.35:1.05)*(.84+.34*viscosity);
+        let drawn=0;
+        if(bond.tether){
+          // A thread of warm wax thins each time it is drawn out faster than
+          // the drop behind it can follow, and slowly heals while it rests.
+          // A slow, steady pull only stretches it; quick tugs, or yanking
+          // back and forth, thin it until it snaps. A very long thread snaps
+          // regardless.
+          const opening=bond.distance===undefined?0:(distance-bond.distance)/Math.max(dt,1e-4);
+          const heal=(.22+.12*(1-viscosity))*(opening>0?.35:1);
+          bond.drawn=Math.max(0,(bond.drawn||0)+(Math.max(0,opening)/Math.max(distance,scale*1.2)-heal)*dt);
+          drawn=bond.drawn/(.95+.75*viscosity);
+          span=scale*(2.2+2.0*viscosity);
+        }
+        if(!bond.broken && (gap>=span*.86||drawn>=1)){
           bond.broken=true;
           // The snapped neck recoils into both drops.
           const snap=(.44+.20*(1-viscosity))*clamp(bond.wet,.3,1);
@@ -691,9 +777,9 @@
           bond.retraction=Math.min(1,bond.retraction+dt/(a.isPool?.70:.43));
           if(bond.retraction>=1){if(gap<0){bond.broken=false;bond.retraction=0;bond.wet=0;}else continue;}
         }
-        const strain=clamp(gap/span,0,1);
+        const strain=clamp(Math.max(gap/span,drawn),0,1);
         bond.pinch+=(strain-bond.pinch)*(1-Math.exp(-dt/.075));
-        if(!a.isPool&&!b.bud&&!a.bud&&!bond.broken&&gap<0&&bond.age<1.4){
+        if(!bond.tether&&!a.isPool&&!b.bud&&!a.bud&&!bond.broken&&gap<0&&bond.age<1.4){
           const small=a.r<b.r?a:b,large=small===a?b:a;
           const v=small.size**3*dt*.085*bond.wet*(1-small.r/large.r);
           if(small.size>.45){resize(small,small.size**3-v);resize(large,large.size**3+v);}
@@ -701,7 +787,9 @@
         bond.active=true;bond.age+=dt;
         bond.wet+=(1-bond.wet)*(1-Math.exp(-dt*2.4));
         Object.assign(bond,{distance,nx,ny,nz,ra,rb,scale,gap,span});
-        const pull=clamp(gap/(1.1*scale),0,1)*bond.wet*ny*ny;
+        // A plume's bridge to the heater draws its drop into a tall teardrop.
+        // A thread pulled by the finger shapes its drops itself (tethers()).
+        const pull=bond.tether?0:clamp(gap/(1.1*scale),0,1)*bond.wet*ny*ny;
         a.axialLoad=Math.max(a.axialLoad,pull);
         b.axialLoad=Math.max(b.axialLoad,pull);
         if(gap>0&&!bond.broken){
@@ -775,12 +863,15 @@
           const pull=1-Math.exp(-dt*2.2);
           b.vx+=(into.x-b.x)*pull*2+(into.vx-b.vx)*pull;b.vy+=(into.y-b.y)*pull*2+(into.vy-b.vy)*pull;b.vz+=(into.z-b.z)*pull*2+(into.vz-b.vz)*pull;
           into.cooldown=Math.max(into.cooldown,1.5);
-          if(b.size<.02){b.gone=true;absorbed++;}
+          // A lobe pulled out by hand rejoining is not a loss to make up for.
+          if(b.size<.02){b.gone=true;if(!b.lobe&&blobs.filter(o=>!o.isPool&&!o.bud&&!o.gone).length<targetCount)absorbed++;}
           continue;
         }
         if(partner&&partner.id===b.mergeWith)b.mergeTime=(b.mergeTime||0)+dt;
         else{b.mergeWith=partner?partner.id:0;b.mergeTime=0;}
-        if(partner&&b.mergeTime>5+3*viscosity&&!partner.draining&&
+        // Pieces beyond the lamp's natural number find each other sooner.
+        const crowded=blobs.filter(o=>!o.isPool&&!o.bud).length>targetCount;
+        if(partner&&b.mergeTime>(crowded?1.6+1.4*viscosity:5+3*viscosity)&&!partner.draining&&!b.tether&&!partner.tether&&
            b.size**3+partner.size**3<=1.48**3&&coreUnit*Math.cbrt(b.size**3+partner.size**3)<=narrowest()*.92&&Math.min(b.heat,partner.heat)>.4)b.draining=partner.id;
       }
       if(blobs.some(b=>b.gone))blobs=blobs.filter(b=>!b.gone);
@@ -803,7 +894,7 @@
       advanceOil(dt);
       for(const b of blobs) {
         if(b.isPool){shapeBlob(b,dt);continue;}
-        b.age+=dt;b.cooldown-=dt;
+        b.age+=dt;b.cooldown-=dt;if(b.towed)b.towed=Math.max(0,b.towed-dt);
         b.pullAmount=Math.hypot(b.pullX||0,b.pullY||0,b.pullZ||0);
         if(b.feed)feedSatellite(b);
         const level=b.y/H;
@@ -877,7 +968,10 @@
             relaxStrain(b,dt,rx*scale,ry*scale,rz*scale,amount);
           }
           b.wake=(b.wake||0)+dt;
-          if(b.wake>=1/40&&rel>unit*.08){
+          // Held wax: the finger already moves the oil, and a wake this wide
+          // would carry the drop it is being pulled from along with it.
+          const holding=grab&&grab.handle===b;
+          if(b.wake>=1/40&&rel>unit*.08&&!holding){
             impulses.push({x:b.x,y:b.y,z:b.z,radius:Math.max(b.rx,b.ry,b.rz)*1.15,
               grip:(1-Math.exp(-b.wake/.16))*slip,target:[b.vx,b.vy,b.vz]});
             b.wake=0;
@@ -888,14 +982,19 @@
         b.vx+=ax*dt;b.vy+=ay*dt;b.vz+=az*dt;
         const relax=1-Math.exp(-dt/(.74+.43*b.size));
         const vertical=Math.tanh(b.vy*9);
-        b.tiltX+=(clamp(b.vx*vertical*1.8+shearTiltX,-.52,.52)-b.tiltX)*relax;
-        b.tiltZ+=(clamp(b.vz*vertical*1.8+shearTiltZ,-.52,.52)-b.tiltZ)*relax;
+        // Wax held or towed by the finger is shaped by its thread; leaning it
+        // over as well would also wedge it against the glass.
+        const lean=b.towed>0?0:1;
+        b.tiltX+=(clamp(b.vx*vertical*1.8+shearTiltX,-.52,.52)*lean-b.tiltX)*relax;
+        b.tiltZ+=(clamp(b.vz*vertical*1.8+shearTiltZ,-.52,.52)*lean-b.tiltZ)*relax;
       }
       for(const b of blobs)b.touching=null;
+      // Surplus pieces left by a good shake may also find each other at the heater.
+      const crowded=blobs.length-1>targetCount;
       for(let i=1;i<blobs.length;i++) {
         const a=blobs[i];
         for(let j=i+1;j<blobs.length;j++) {
-          if(a.draining===blobs[j].id||blobs[j].draining===a.id)continue;
+          if(a.draining===blobs[j].id||blobs[j].draining===a.id||blobs[j].tether===a.id||a.tether===blobs[j].id)continue;
           const b=blobs[j],x=b.x-a.x,y=b.y-a.y,z=b.z-a.z,dist2=x*x+y*y+z*z;
           const reach=a.r+b.r;
           if(dist2>reach*reach*2.8)continue;
@@ -915,7 +1014,8 @@
           // inside a single connected volume instead of jamming like solids.
           const passage=Math.min(profile.radiusAt(a.y),profile.radiusAt(b.y))/reach;
           const mobility=opposite?clamp((passage-.23)*.64,.08,.72):1;
-          const k=mobility*spring/dist, massA=clamp(b.r/a.r,.45,1.7),massB=clamp(a.r/b.r,.45,1.7);
+          const squeeze=grab&&(grab.handle===a||grab.handle===b)?.25:1;
+          const k=squeeze*mobility*spring/dist, massA=clamp(b.r/a.r,.45,1.7),massB=clamp(a.r/b.r,.45,1.7);
           a.vx+=x*k*massA;a.vy+=y*k*massA;a.vz+=z*k*massA;
           b.vx-=x*k*massB;b.vy-=y*k*massB;b.vz-=z*k*massB;
           if(q<1) {
@@ -926,7 +1026,7 @@
             const film=opposite?0:Math.min(closing,0)*clamp((1-q)*8,0,1)*(1-Math.exp(-dt*(5+3*viscosity)));
             a.vx+=nx*film*.5;a.vy+=ny*film*.5;a.vz+=nz*film*.5;
             b.vx-=nx*film*.5;b.vy-=ny*film*.5;b.vz-=nz*film*.5;
-            if(!opposite&&q<.99&&!a.bud&&!b.bud&&Math.min(a.y,b.y)>H*.2) {
+            if(!opposite&&q<.99&&!a.bud&&!b.bud&&(crowded||Math.min(a.y,b.y)>H*.2)) {
               const small=a.size<b.size?a:b,other=small===a?b:a;
               if(!small.touching||other.size>small.touching.size)small.touching=other;
             }
@@ -943,6 +1043,7 @@
           }
         }
       }
+      tethers(dt,unit);
       coalesce(dt,H);
       const maxV=unit*(.98+(1-viscosity)*.46);
       for(let i=1;i<blobs.length;i++) {
@@ -1236,7 +1337,10 @@ function depositNeck(bond,g,blend) {
  // Real wax rises from the heater as a fat column that stays full while it
  // stretches and only thins into an hourglass shortly before it pinches.
  // Drop-to-drop bridges keep their quicker, thinner draw.
- const middle=a.isPool?Math.min(radiusA,radiusB)*.94*Math.max(0,1-Math.pow(strain/.92,1.9))**.62
+ // A pulled thread stays visible as it is drawn out, thinning to a fine
+ // filament just before it snaps.
+ const middle=bond.tether?Math.min(radiusA,radiusB)*(.13+.62*Math.pow(1-clamp(strain,0,1),.85))
+             :a.isPool?Math.min(radiusA,radiusB)*.94*Math.max(0,1-Math.pow(strain/.92,1.9))**.62
                       :Math.min(radiusA,radiusB)*.87*Math.max(0,1-strain/.87)**.68;
  const retract=bond.retraction||0;
  const reach=.5*(1-retract*retract*(3-2*retract));
@@ -1387,6 +1491,10 @@ function viewFrame(canvas,camera,pr,d){const box=canvas.getBoundingClientRect(),
  const span=Math.max((size.high-size.floor)*1.30,2*R*1.24/aspect),dist=Math.max((size.high-size.floor)*.64+R,span*1.88/Math.sqrt(zoom)),f=2*dist*zoom/span,panX=finite(camera.panX,0),panY=finite(camera.panY,0)-span*.026/zoom;
  const eye=out.map((v,i)=>v*dist+right[i]*panX+up[i]*panY+(i===1?cy:0));return {box,aspect,right,up,forward,eye,f,fx:f/aspect,cy,dist,zoom,pitch,span};}
 function project(F,x,y,z){const q=[x-F.eye[0],y-F.eye[1],z-F.eye[2]],D=dot(q,F.forward),nx=dot(q,F.right)*F.fx/D,ny=dot(q,F.up)*F.f/D;return {x:F.box.left+(nx+1)*F.box.width*.5,y:F.box.top+(1-ny)*F.box.height*.5,nx,ny,depth:D};}
+// Where the finger's line of sight crosses the plane facing the camera
+// through a point: lets held wax keep following the finger past the glass.
+function planeFrame(F,px,py,a){if(!F||!a)return null;const sx=((px-F.box.left)*2/F.box.width-1)/F.fx,sy=(1-(py-F.box.top)*2/F.box.height)/F.f,dir=norm(F.forward.map((v,i)=>v+F.right[i]*sx+F.up[i]*sy)),o=F.eye,den=dot(dir,F.forward);
+ if(Math.abs(den)<1e-6)return null;const t=((a.x-o[0])*F.forward[0]+(a.y-o[1])*F.forward[1]+(a.z-o[2])*F.forward[2])/den;return {x:o[0]+dir[0]*t,y:o[1]+dir[1]*t,z:o[2]+dir[2]*t};}
 function pickFrame(F,sim,px,py){if(!F||!sim)return null;const sx=((px-F.box.left)*2/F.box.width-1)/F.fx,sy=(1-(py-F.box.top)*2/F.box.height)/F.f,dir=norm(F.forward.map((v,i)=>v+F.right[i]*sx+F.up[i]*sy)),o=F.eye,pr=sim.profile;
  // A box interval keeps picking precise in a very thin neck or near an end-on view.
  let near=0,far=Infinity;for(let i=0;i<3;i++){const lo=i===1?0:-pr.maxRadius,hi=i===1?pr.height*.965:pr.maxRadius;if(Math.abs(dir[i])<1e-8){if(o[i]<lo||o[i]>hi)return null;continue}const a=(lo-o[i])/dir[i],b=(hi-o[i])/dir[i];near=Math.max(near,Math.min(a,b));far=Math.min(far,Math.max(a,b))}if(near>far)return null;
@@ -1582,7 +1690,7 @@ function renderer(canvas){let gl=null,ctx=null,sim=null,F=null,stage=null,built=
  }
  const onLost=e=>{e.preventDefault();lost=true};const onRestored=()=>{if(!disposed){stage=null;grid=null;init()}};canvas.addEventListener('webglcontextlost',onLost);canvas.addEventListener('webglcontextrestored',onRestored);
  function dispose(){disposed=true;disableWorker();canvas.removeEventListener('webglcontextlost',onLost);canvas.removeEventListener('webglcontextrestored',onRestored);if(gl&&!lost){if(built)for(const m of Object.values(built))if(m?.v)unload(m);unload(wx);unload(bub);gl.deleteBuffer(quad);gl.deleteTexture(tex);gl.deleteProgram(prog);gl.deleteProgram(bg);gl.getExtension('WEBGL_lose_context')?.loseContext()}fallbackCanvas?.remove();}
- return {render,suspend(){if(pending)pending.obsolete=true;completed=null;lastWax=-Infinity;},pick:(x,y)=>pickFrame(F,sim,x,y),project:(x,y,z)=>F?project(F,x,y,z):null,dispose,get backend(){return gl?'webgl':'canvas2d'},get meshInfo(){return wax?{vertices:wax.v.length/8,triangles:wax.i.length/3}:null}};
+ return {render,suspend(){if(pending)pending.obsolete=true;completed=null;lastWax=-Infinity;},pick:(x,y)=>pickFrame(F,sim,x,y),pickOn:(x,y,a)=>planeFrame(F,x,y,a),project:(x,y,z)=>F?project(F,x,y,z):null,dispose,get backend(){return gl?'webgl':'canvas2d'},get meshInfo(){return wax?{vertices:wax.v.length/8,triangles:wax.i.length/3}:null}};
 }
 /* Software path for browsers that turn WebGL off. It projects the very same
    triangle surfaces, including the implicit wax and the traced profile. */
@@ -1643,7 +1751,7 @@ const icoPaths={
  save:'<path d="M5 3h12l3 3v14H4V3zM8 3v6h8V3M8 20v-7h8v7"/>',
  stir:'<path d="M8.5 13V6.7a1.3 1.3 0 0 1 2.6 0v4.2-6.8a1.3 1.3 0 0 1 2.6 0v6.6-5a1.3 1.3 0 0 1 2.6 0v5.6-3a1.3 1.3 0 0 1 2.6 0v5.4c0 4-2.3 7.3-6.1 7.3-2.2 0-3.5-.9-4.9-2.6L4.5 14a1.4 1.4 0 0 1 2-1.9l2 1.9z"/>',
  orbit:'<ellipse cx="12" cy="12" rx="10" ry="4.5" transform="rotate(-35 12 12)"/><circle cx="12" cy="12" r="4.4"/><path d="m17 3 2 1-1 2"/>',
- minus:'<path d="M5 12h14"/>',plus:'<path d="M5 12h14m-7-7v14"/>',recenter:'<path d="M8 4H5a1 1 0 0 0-1 1v3m12-4h3a1 1 0 0 1 1 1v3M4 16v3a1 1 0 0 0 1 1h3m8 0h3a1 1 0 0 0 1-1v-3"/><circle cx="12" cy="12" r="2.5"/>',
+ minus:'<path d="M5 12h14"/>',settle:'<path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3M4.5 4.5v3.6h3.6"/><circle cx="12" cy="13.5" r="2.6"/>',plus:'<path d="M5 12h14m-7-7v14"/>',recenter:'<path d="M8 4H5a1 1 0 0 0-1 1v3m12-4h3a1 1 0 0 1 1 1v3M4 16v3a1 1 0 0 0 1 1h3m8 0h3a1 1 0 0 0 1-1v-3"/><circle cx="12" cy="12" r="2.5"/>',
  vessel:'<path d="M9 3h6l-.2 2.5 3.1 10a2 2 0 0 1-2 2.5H8a2 2 0 0 1-1.9-2.5l3-10L9 3Zm-.3 15L7 21h10l-1.7-3"/>',
  drop:'<path d="M12 2c-1.7 4.2-7.5 9-7.5 13.4a7.5 7.5 0 0 0 15 0C19.5 11 14 6 12 2Z"/><path d="M8 15a4 4 0 0 0 4 4"/>',
  hardware:'<path d="m7 4 10 0 2 4H5l2-4Zm0 7h10l-2 4 3 5H6l3-5-2-4Z"/>',
@@ -1811,13 +1919,17 @@ function replaceDesign(d,fresh=false,options={}){if(options.history!==false)reme
 function historyAction(key){if(tracePreview)return;const from=key==='undo'?undoStack:redoStack,to=key==='undo'?redoStack:undoStack;if(!from.length)return;const item=from.pop();to.push({design:copy(design),id:savedId});savedId=item.id;replaceDesign(item.design,false,{history:false})}
 function stageMeta(){const d=tracePreview||design;$('#lampName').textContent=d.name;$('#liveText').textContent=tracePreview?'Trace preview':'Live preview';$('#lampSpec').innerHTML=(d.shape==='custom'&&d.preset==='arcade'?'Arcade tower':d.shape==='custom'&&d.preset==='sundown'?'Tapered bottle':shapes[d.shape])+' <span>/</span> '+finishes[d.baseFinish];$('#zoomRead').textContent=Math.round(design.camera.zoom*100)+'%';const r=$('#room'),bases={charcoal:['#171815','#121310','#1d1d18'],midnight:['#131820','#0d121a','#17222c'],studio:['#292923','#20201b','#3a352e']},a=bases[d.room];r.style.background='radial-gradient(ellipse at 50% 77%,'+d.bulb+Math.round(15+32*d.roomLight).toString(16).padStart(2,'0')+',transparent 46%),radial-gradient(ellipse at 53% 45%,'+d.oil+'0a,transparent 73%),linear-gradient(174deg,'+a[0]+','+a[1]+' 54%,'+a[2]+')';r.style.filter='brightness('+(.62+d.roomLight*.85)+')';lastActive=performance.now()}
 function btn(id,ic,title=''){const el=$('#'+id);el.innerHTML=icon(ic)+(title?'<span>'+title+'</span>':'')}
-btn('audioBtn','mute');btn('libraryBtn','library','My lamps');btn('ambientBtn','moon','Ambient mode');btn('saveBtn','save','Save lamp');btn('stirBtn','stir','Stir');btn('orbitBtn','orbit','Orbit');btn('lessZoom','minus');btn('moreZoom','plus');btn('recenter','recenter');btn('modalClose','close');
-function setMode(m){mode=m;$('#stirBtn').setAttribute('aria-pressed',String(m==='stir'));$('#orbitBtn').setAttribute('aria-pressed',String(m==='orbit'));$('#hintText').textContent=m==='stir'?'Flick the wax or stir the oil. Drag the room to orbit.':'Drag anywhere to orbit. Pinch or scroll to zoom.'}
+btn('audioBtn','mute');btn('libraryBtn','library','My lamps');btn('ambientBtn','moon','Ambient mode');btn('saveBtn','save','Save lamp');btn('stirBtn','stir','Stir');btn('orbitBtn','orbit','Orbit');btn('lessZoom','minus');btn('moreZoom','plus');btn('recenter','recenter');btn('resetWax','settle');btn('modalClose','close');
+function setMode(m){mode=m;$('#stirBtn').setAttribute('aria-pressed',String(m==='stir'));$('#orbitBtn').setAttribute('aria-pressed',String(m==='orbit'));$('#hintText').textContent=m==='stir'?'Grab and pull the wax, or stir the oil. Drag the room to orbit.':'Drag anywhere to orbit. Pinch or scroll to zoom.'}
 $('#stirBtn').onclick=()=>setMode('stir');$('#orbitBtn').onclick=()=>setMode('orbit');
 function cameraChanged(){lastActive=performance.now();$('#zoomRead').textContent=Math.round(design.camera.zoom*100)+'%';queueDraft()}
 function zoom(f){design.camera.zoom=clamp(design.camera.zoom*f,.58,3.4);cameraChanged()}
-$('#moreZoom').onclick=()=>zoom(1.18);$('#lessZoom').onclick=()=>zoom(1/1.18);$('#recenter').onclick=()=>{design.camera=copy(neutralCamera);cameraChanged()};
 const lamp=$('#lamp');
+// After a good shake, the wax fades out and back in at rest, as if the lamp
+// had been left alone to cool and warm up again.
+$('#resetWax').onclick=()=>{if(lamp.dataset.settling)return;lamp.dataset.settling='1';lamp.style.transition='opacity .22s';lamp.style.opacity='0';
+ setTimeout(()=>{sim.resetWax();lamp.style.transition='opacity .7s';lamp.style.opacity='1';delete lamp.dataset.settling;lastActive=performance.now();toast('Wax settled')},240)};
+$('#moreZoom').onclick=()=>zoom(1.18);$('#lessZoom').onclick=()=>zoom(1/1.18);$('#recenter').onclick=()=>{design.camera=copy(neutralCamera);cameraChanged()};
 function orbit(dx,dy){const c=design.camera;c.yaw=(c.yaw-dx*.0095)%(Math.PI*2);c.pitch=clamp(c.pitch+dy*.0085,-1.50,1.50);cameraChanged()}
 function worldScale(point){const c=design.camera,p=point||{x:0,y:sim.profile.height*.5,z:0},a=renderer.project(p.x,p.y,p.z),b=renderer.project(p.x+Math.cos(c.yaw),p.y,p.z-Math.sin(c.yaw));return a&&b?1/Math.max(4,Math.hypot(b.x-a.x,b.y-a.y)):.015}
 function screenDelta(dx,dy,p){const c=design.camera,s=worldScale(p),sy=Math.sin(c.yaw),cy=Math.cos(c.yaw),sp=Math.sin(c.pitch),cp=Math.cos(c.pitch);return {x:s*(cy*dx+sy*sp*dy),y:-s*cp*dy,z:s*(-sy*dx+cy*sp*dy)}}
@@ -1842,7 +1954,10 @@ function stirSamples(e,previous) {
   if(x===previous.x&&y===previous.y)continue;
   const dx=x-previous.x,dy=y-previous.y;
   const dt=clamp((sample.timeStamp-previous.time)/1000,1/4000,.13);
-  const point=renderer.pick(x,y);
+  // Wax in the hand stays in the hand, even if the finger strays past the
+  // glass: the lobe is simply pressed against the wall.
+  const held=sim.grab?.handle;
+  const point=held?renderer.pickOn(x,y,held):renderer.pick(x,y);
   if(!stirAt){stirAt=point;previous={x,y,time:sample.timeStamp};continue}
   let fraction=1;
   if(!point){
