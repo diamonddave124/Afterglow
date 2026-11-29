@@ -500,7 +500,7 @@
     }
     const sim = {
       get arcade(){return d.preset==='arcade';}, get profile(){return profile;}, get blobs(){return blobs;}, get time(){return t;},
-      get currents(){return oilActive || impulses.length>0;}, get oilEnergy(){return oilEnergy;}, get surface(){return surface;}, get bonds(){return bonds;}, sampleOil, convection,
+      get currents(){return oilActive || impulses.length>0;}, get oilEnergy(){return oilEnergy;}, get grab(){return grab;}, get surface(){return surface;}, get bonds(){return bonds;}, sampleOil, convection,
       setQuality(value){quality=value;},
       setDesign(next={}) {
         const nextKey=updateProfileKey(next), old=profile;
@@ -557,7 +557,7 @@
         // and takes hold of it sooner.
         const radius=clamp(wall*.62,.14*unit,.38*unit)*(.9+.24*viscosity);
         const grip=1-Math.exp(-dt*(1+.7*Math.min(3,speed/unit))/(.075-.035*viscosity));
-        impulses.push({x,y,z,radius:radius*(grab?.6:1),grip,target:[stroke.vx,stroke.vy,stroke.vz]});
+        impulses.push({x,y,z,radius:radius*(grab?.45:1),grip:grip*(grab?.5:1),target:[stroke.vx,stroke.vy,stroke.vz]});
         // The fingertip takes hold of the wax it touches. On a large drop only
         // the wax under the finger goes with it, as its own lobe; the rest of
         // the drop stays behind, joined by a viscous thread that drags it
@@ -635,11 +635,11 @@
     function tethers(dt,unit) {
       if(grab&&!blobs.includes(grab.handle))grab=null;
       if(grab&&grab.tx!==undefined) {
-        const h=grab.handle,k=1-Math.exp(-dt/.045);
-        h.vx+=((grab.tx-h.x)*7+grab.vx-h.vx)*k;
-        h.vy+=((grab.ty-h.y)*7+grab.vy-h.vy)*k;
-        h.vz+=((grab.tz-h.z)*7+grab.vz-h.vz)*k;
-        h.slip=Math.max(h.slip||0,.85);
+        const h=grab.handle,k=1-Math.exp(-dt/.03);
+        h.vx+=((grab.tx-h.x)*16+grab.vx-h.vx)*k;
+        h.vy+=((grab.ty-h.y)*16+grab.vy-h.vy)*k;
+        h.vz+=((grab.tz-h.z)*16+grab.vz-h.vz)*k;
+        h.slip=Math.max(h.slip||0,.85);h.towed=.6;
       }
       for(const h of blobs) {
         if(!h.tether)continue;
@@ -966,7 +966,10 @@
             relaxStrain(b,dt,rx*scale,ry*scale,rz*scale,amount);
           }
           b.wake=(b.wake||0)+dt;
-          if(b.wake>=1/40&&rel>unit*.08){
+          // Held wax: the finger already moves the oil, and a wake this wide
+          // would carry the drop it is being pulled from along with it.
+          const holding=grab&&grab.handle===b;
+          if(b.wake>=1/40&&rel>unit*.08&&!holding){
             impulses.push({x:b.x,y:b.y,z:b.z,radius:Math.max(b.rx,b.ry,b.rz)*1.15,
               grip:(1-Math.exp(-b.wake/.16))*slip,target:[b.vx,b.vy,b.vz]});
             b.wake=0;
@@ -977,8 +980,11 @@
         b.vx+=ax*dt;b.vy+=ay*dt;b.vz+=az*dt;
         const relax=1-Math.exp(-dt/(.74+.43*b.size));
         const vertical=Math.tanh(b.vy*9);
-        b.tiltX+=(clamp(b.vx*vertical*1.8+shearTiltX,-.52,.52)-b.tiltX)*relax;
-        b.tiltZ+=(clamp(b.vz*vertical*1.8+shearTiltZ,-.52,.52)-b.tiltZ)*relax;
+        // Wax held or towed by the finger is shaped by its thread; leaning it
+        // over as well would also wedge it against the glass.
+        const lean=b.towed>0?0:1;
+        b.tiltX+=(clamp(b.vx*vertical*1.8+shearTiltX,-.52,.52)*lean-b.tiltX)*relax;
+        b.tiltZ+=(clamp(b.vz*vertical*1.8+shearTiltZ,-.52,.52)*lean-b.tiltZ)*relax;
       }
       for(const b of blobs)b.touching=null;
       // Surplus pieces left by a good shake may also find each other at the heater.
@@ -1006,7 +1012,8 @@
           // inside a single connected volume instead of jamming like solids.
           const passage=Math.min(profile.radiusAt(a.y),profile.radiusAt(b.y))/reach;
           const mobility=opposite?clamp((passage-.23)*.64,.08,.72):1;
-          const k=mobility*spring/dist, massA=clamp(b.r/a.r,.45,1.7),massB=clamp(a.r/b.r,.45,1.7);
+          const squeeze=grab&&(grab.handle===a||grab.handle===b)?.25:1;
+          const k=squeeze*mobility*spring/dist, massA=clamp(b.r/a.r,.45,1.7),massB=clamp(a.r/b.r,.45,1.7);
           a.vx+=x*k*massA;a.vy+=y*k*massA;a.vz+=z*k*massA;
           b.vx-=x*k*massB;b.vy-=y*k*massB;b.vz-=z*k*massB;
           if(q<1) {
