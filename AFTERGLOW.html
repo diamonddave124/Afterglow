@@ -626,6 +626,7 @@
       resize(b,rest);b.mergeTime=0;b.cooldown=Math.max(b.cooldown,2);pendingSplit=Math.max(pendingSplit,1);
       shapeBlob(handle,.016);shapeBlob(b,.016);
       bonds.push({a:b,b:handle,wet:1,age:0,pinch:0,retraction:0,tether:true,rate:0});
+      handle.lobe=true;
       grab={handle,ray,depth:ray?handle.x*ray[0]+handle.y*ray[1]+handle.z*ray[2]:0};
     }
     // A pulled lobe and the drop it came from are joined by a thread of warm
@@ -862,7 +863,8 @@
           const pull=1-Math.exp(-dt*2.2);
           b.vx+=(into.x-b.x)*pull*2+(into.vx-b.vx)*pull;b.vy+=(into.y-b.y)*pull*2+(into.vy-b.vy)*pull;b.vz+=(into.z-b.z)*pull*2+(into.vz-b.vz)*pull;
           into.cooldown=Math.max(into.cooldown,1.5);
-          if(b.size<.02){b.gone=true;if(blobs.filter(o=>!o.isPool&&!o.bud&&!o.gone).length<targetCount)absorbed++;}
+          // A lobe pulled out by hand rejoining is not a loss to make up for.
+          if(b.size<.02){b.gone=true;if(!b.lobe&&blobs.filter(o=>!o.isPool&&!o.bud&&!o.gone).length<targetCount)absorbed++;}
           continue;
         }
         if(partner&&partner.id===b.mergeWith)b.mergeTime=(b.mergeTime||0)+dt;
@@ -1489,6 +1491,10 @@ function viewFrame(canvas,camera,pr,d){const box=canvas.getBoundingClientRect(),
  const span=Math.max((size.high-size.floor)*1.30,2*R*1.24/aspect),dist=Math.max((size.high-size.floor)*.64+R,span*1.88/Math.sqrt(zoom)),f=2*dist*zoom/span,panX=finite(camera.panX,0),panY=finite(camera.panY,0)-span*.026/zoom;
  const eye=out.map((v,i)=>v*dist+right[i]*panX+up[i]*panY+(i===1?cy:0));return {box,aspect,right,up,forward,eye,f,fx:f/aspect,cy,dist,zoom,pitch,span};}
 function project(F,x,y,z){const q=[x-F.eye[0],y-F.eye[1],z-F.eye[2]],D=dot(q,F.forward),nx=dot(q,F.right)*F.fx/D,ny=dot(q,F.up)*F.f/D;return {x:F.box.left+(nx+1)*F.box.width*.5,y:F.box.top+(1-ny)*F.box.height*.5,nx,ny,depth:D};}
+// Where the finger's line of sight crosses the plane facing the camera
+// through a point: lets held wax keep following the finger past the glass.
+function planeFrame(F,px,py,a){if(!F||!a)return null;const sx=((px-F.box.left)*2/F.box.width-1)/F.fx,sy=(1-(py-F.box.top)*2/F.box.height)/F.f,dir=norm(F.forward.map((v,i)=>v+F.right[i]*sx+F.up[i]*sy)),o=F.eye,den=dot(dir,F.forward);
+ if(Math.abs(den)<1e-6)return null;const t=((a.x-o[0])*F.forward[0]+(a.y-o[1])*F.forward[1]+(a.z-o[2])*F.forward[2])/den;return {x:o[0]+dir[0]*t,y:o[1]+dir[1]*t,z:o[2]+dir[2]*t};}
 function pickFrame(F,sim,px,py){if(!F||!sim)return null;const sx=((px-F.box.left)*2/F.box.width-1)/F.fx,sy=(1-(py-F.box.top)*2/F.box.height)/F.f,dir=norm(F.forward.map((v,i)=>v+F.right[i]*sx+F.up[i]*sy)),o=F.eye,pr=sim.profile;
  // A box interval keeps picking precise in a very thin neck or near an end-on view.
  let near=0,far=Infinity;for(let i=0;i<3;i++){const lo=i===1?0:-pr.maxRadius,hi=i===1?pr.height*.965:pr.maxRadius;if(Math.abs(dir[i])<1e-8){if(o[i]<lo||o[i]>hi)return null;continue}const a=(lo-o[i])/dir[i],b=(hi-o[i])/dir[i];near=Math.max(near,Math.min(a,b));far=Math.min(far,Math.max(a,b))}if(near>far)return null;
@@ -1684,7 +1690,7 @@ function renderer(canvas){let gl=null,ctx=null,sim=null,F=null,stage=null,built=
  }
  const onLost=e=>{e.preventDefault();lost=true};const onRestored=()=>{if(!disposed){stage=null;grid=null;init()}};canvas.addEventListener('webglcontextlost',onLost);canvas.addEventListener('webglcontextrestored',onRestored);
  function dispose(){disposed=true;disableWorker();canvas.removeEventListener('webglcontextlost',onLost);canvas.removeEventListener('webglcontextrestored',onRestored);if(gl&&!lost){if(built)for(const m of Object.values(built))if(m?.v)unload(m);unload(wx);unload(bub);gl.deleteBuffer(quad);gl.deleteTexture(tex);gl.deleteProgram(prog);gl.deleteProgram(bg);gl.getExtension('WEBGL_lose_context')?.loseContext()}fallbackCanvas?.remove();}
- return {render,suspend(){if(pending)pending.obsolete=true;completed=null;lastWax=-Infinity;},pick:(x,y)=>pickFrame(F,sim,x,y),project:(x,y,z)=>F?project(F,x,y,z):null,dispose,get backend(){return gl?'webgl':'canvas2d'},get meshInfo(){return wax?{vertices:wax.v.length/8,triangles:wax.i.length/3}:null}};
+ return {render,suspend(){if(pending)pending.obsolete=true;completed=null;lastWax=-Infinity;},pick:(x,y)=>pickFrame(F,sim,x,y),pickOn:(x,y,a)=>planeFrame(F,x,y,a),project:(x,y,z)=>F?project(F,x,y,z):null,dispose,get backend(){return gl?'webgl':'canvas2d'},get meshInfo(){return wax?{vertices:wax.v.length/8,triangles:wax.i.length/3}:null}};
 }
 /* Software path for browsers that turn WebGL off. It projects the very same
    triangle surfaces, including the implicit wax and the traced profile. */
@@ -1948,7 +1954,10 @@ function stirSamples(e,previous) {
   if(x===previous.x&&y===previous.y)continue;
   const dx=x-previous.x,dy=y-previous.y;
   const dt=clamp((sample.timeStamp-previous.time)/1000,1/4000,.13);
-  const point=renderer.pick(x,y);
+  // Wax in the hand stays in the hand, even if the finger strays past the
+  // glass: the lobe is simply pressed against the wall.
+  const held=sim.grab?.handle;
+  const point=held?renderer.pickOn(x,y,held):renderer.pick(x,y);
   if(!stirAt){stirAt=point;previous={x,y,time:sample.timeStamp};continue}
   let fraction=1;
   if(!point){
